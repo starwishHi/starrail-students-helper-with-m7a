@@ -65,8 +65,8 @@ public final class ConfigCodec {
 
             // 先校验并解析到局部变量，全部通过后再写入 Prefs
             boolean enabled = root.optBoolean("enabled", Prefs.isEnabled(c));
-            String pkg = root.optString("packageName", Prefs.getTargetPackage(c)).trim();
-            if (pkg.isEmpty()) pkg = Prefs.DEFAULT_PACKAGE;
+            // 目标应用锁定为三月七小助手，导入规则中的 packageName 一律忽略
+            String pkg = Prefs.DEFAULT_PACKAGE;
 
             String keywords = root.optString("keywords", Prefs.getKeywordsRaw(c)).trim();
             if (keywords.isEmpty()) keywords = Prefs.DEFAULT_KEYWORDS;

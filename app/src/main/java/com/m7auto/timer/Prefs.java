@@ -84,10 +84,9 @@ public final class Prefs {
         return sp(c).getInt(KEY_MINUTE, 10);
     }
 
+    /** 本软件仅配合三月七小助手使用，目标包名固定为 top.m7a，不允许切换。 */
     public static String getTargetPackage(Context c) {
-        String p = sp(c).getString(KEY_PACKAGE, DEFAULT_PACKAGE);
-        if (p == null || p.trim().isEmpty()) return DEFAULT_PACKAGE;
-        return p.trim();
+        return DEFAULT_PACKAGE;
     }
 
     public static String getKeywordsRaw(Context c) {

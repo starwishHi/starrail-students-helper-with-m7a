@@ -56,15 +56,25 @@ import java.util.Locale;
 import java.util.Map;
 
 public class MainActivity extends Activity {
-    private static final int COLOR_BG = Color.parseColor("#FFF6F9");
-    private static final int COLOR_PINK = Color.parseColor("#F06292");
-    private static final int COLOR_PINK_DARK = Color.parseColor("#D81B60");
-    private static final int COLOR_PINK_LIGHT = Color.parseColor("#FCE4EC");
-    private static final int COLOR_TEXT = Color.parseColor("#2D2330");
-    private static final int COLOR_SUB = Color.parseColor("#7A6B7E");
-    private static final int COLOR_GREEN = Color.parseColor("#43A047");
-    private static final int COLOR_RED = Color.parseColor("#E53935");
-    private static final int COLOR_LINE = Color.parseColor("#F3E5EB");
+    // 三月七小助手同款深色主题：炭黑底 + 樱花粉 + 冰蓝点缀
+    private static final int COLOR_BG = Color.parseColor("#1C1A20");
+    private static final int COLOR_BG_BOTTOM = Color.parseColor("#242029");
+    private static final int COLOR_CARD = Color.parseColor("#27242E");
+    private static final int COLOR_CARD_ALT = Color.parseColor("#322E3A");
+    private static final int COLOR_PINK = Color.parseColor("#F48FB1");
+    private static final int COLOR_PINK_DARK = Color.parseColor("#F48FB1");
+    private static final int COLOR_PINK_LIGHT = Color.parseColor("#3E2736");
+    private static final int COLOR_ICE = Color.parseColor("#7CC4FA");
+    private static final int COLOR_ICE_DARK = Color.parseColor("#8ED0FF");
+    private static final int COLOR_ICE_LIGHT = Color.parseColor("#253A4C");
+    private static final int COLOR_BORDER = Color.parseColor("#3B3644");
+    private static final int COLOR_TEXT = Color.parseColor("#F3EDF5");
+    private static final int COLOR_SUB = Color.parseColor("#AEA3B5");
+    private static final int COLOR_GREEN = Color.parseColor("#52D6A0");
+    private static final int COLOR_RED = Color.parseColor("#FF6B7B");
+    private static final int COLOR_LINE = Color.parseColor("#3B3644");
+
+    private static final String M7A_OFFICIAL_SITE = "https://m7a.top/";
 
     private static final int REQ_EXPORT_FILE = 4001;
     private static final int REQ_IMPORT_FILE = 4002;
@@ -75,7 +85,6 @@ public class MainActivity extends Activity {
     private Switch switchEnabled;
     private TextView nextRunView;
     private TextView pkgStatusView;
-    private EditText editPackage;
     private EditText editKeywords;
     private EditText editTimeout;
     private Switch switchAutoHome;
@@ -86,6 +95,9 @@ public class MainActivity extends Activity {
     // 国产 ROM 的自启动/后台锁定无系统读取接口：本次进程内手动确认后才变绿，冷启动重新强制自检
     private static boolean oemBgManualOk = false;
     private final List<String> mandatoryMissing = new ArrayList<>();
+    private final LinearLayout[] tabPages = new LinearLayout[4];
+    private final TextView[] tabButtons = new TextView[4];
+    private int currentTab = 0;
     private boolean bypassMandatoryCheck = false;
     private TextView logView;
     private Dialog noticeDialog;
@@ -115,37 +127,72 @@ public class MainActivity extends Activity {
         Notifier.ensureChannels(this);
         slotList = Prefs.getScheduleSlots(this);
 
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable pageBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{COLOR_BG, COLOR_BG_BOTTOM});
+        page.setBackground(pageBg);
+
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(COLOR_BG);
         scroll.setClipToPadding(false);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int left = dp(18), top = dp(20), right = dp(18), bottom = dp(36);
+        int left = dp(16), top = dp(18), right = dp(16), bottom = dp(16);
         root.setPadding(left, top, right, bottom);
         scroll.addView(root, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        page.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
-            v.setPadding(left, top + insets.getSystemWindowInsetTop(), right,
-                    bottom + insets.getSystemWindowInsetBottom());
-            return insets;
-        });
+        // 底部四标签栏（仿三月七小助手：首页 / 任务 / 日志 / 设置）
+        LinearLayout tabBar = new LinearLayout(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setGravity(Gravity.CENTER_VERTICAL);
+        tabBar.setPadding(dp(8), dp(6), dp(8), dp(10));
+        tabBar.setBackgroundColor(Color.parseColor("#16141A"));
+        page.addView(tabBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        String[] tabNames = {"⌂ 首页", "▤ 任务", "▧ 日志", "⚙ 设置"};
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            TextView tab = tv(tabNames[i], 13, COLOR_SUB, true);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(dp(6), dp(10), dp(6), dp(10));
+            tabButtons[i] = tab;
+            tab.setOnClickListener(v -> selectTab(idx));
+            tabBar.addView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
 
-        buildLockPasswordBanner(root);
-        buildHeader(root);
-        buildTimerCard(root);
-        buildTargetCard(root);
-        buildAutoScreenOffCard(root);
-        buildStepsCard(root);
-        buildPermissionCard(root);
-        buildTestCard(root);
-        buildExportCard(root);
-        buildLogCard(root);
-        buildHelpEntry(root);
+        for (int i = 0; i < 4; i++) {
+            tabPages[i] = new LinearLayout(this);
+            tabPages[i].setOrientation(LinearLayout.VERTICAL);
+            root.addView(tabPages[i], new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
 
-        setContentView(scroll);
+        // 首页：声明 + 可展开重要提醒 + 头部 + 快捷双卡 + 目标应用 + 立即验证
+        buildTopCards(tabPages[0]);
+        buildHeader(tabPages[0]);
+        buildQuickCards(tabPages[0]);
+        buildTargetCard(tabPages[0]);
+        buildTestCard(tabPages[0]);
+        // 任务：每日定时 + 完成后自动息屏 + 动作步骤编排
+        buildTimerCard(tabPages[1]);
+        buildAutoScreenOffCard(tabPages[1]);
+        buildStepsCard(tabPages[1]);
+        // 日志：运行日志 + 规则导入导出
+        buildLogCard(tabPages[2]);
+        buildExportCard(tabPages[2]);
+        // 设置：强制权限自检 + 用前先看
+        buildPermissionCard(tabPages[3]);
+        buildHelpEntry(tabPages[3]);
+
+        setContentView(page);
+        selectTab(0);
         loadInputsFromPrefs();
         refreshAll();
+        // 启动即检测三月七小助手是否已安装，未安装自动跳转官网
+        ensureM7aInstalledOrOpenSite();
 
         // 节假日表超过 24 小时未联网更新时，后台静默拉取一次今年/明年的最新安排
         long lastHolidaySync = Prefs.sp(this).getLong(Prefs.KEY_HOLIDAY_LAST_UPDATE, 0L);
@@ -204,13 +251,19 @@ public class MainActivity extends Activity {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setPadding(dp(18), dp(16), dp(18), dp(16));
-        c.setBackground(bg(Color.WHITE, 20));
-        c.setElevation(dp(1.5f));
+        c.setBackground(strokeBg(COLOR_CARD, COLOR_BORDER, 20));
+        c.setElevation(dp(2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         margin(lp, 0, 6, 0, 10);
         root.addView(c, lp);
-        if (title != null) c.addView(tv(title, 16, COLOR_TEXT, true));
+        if (title != null) {
+            TextView titleView = tv("✦ " + title, 16, COLOR_PINK_DARK, true);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (subtitle != null) margin(tlp, 0, 0, 0, 2);
+            c.addView(titleView, tlp);
+        }
         if (subtitle != null) {
             TextView s = tv(subtitle, 12.5f, COLOR_SUB, false);
             LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
@@ -250,7 +303,7 @@ public class MainActivity extends Activity {
         e.setTextSize(14.5f);
         e.setTextColor(COLOR_TEXT);
         e.setInputType(inputType);
-        e.setBackground(bg(Color.parseColor("#FAF4F7"), 10));
+        e.setBackground(bg(COLOR_CARD_ALT, 10));
         e.setPadding(dp(12), dp(10), dp(12), dp(10));
         e.setSingleLine(true);
         return e;
@@ -263,7 +316,7 @@ public class MainActivity extends Activity {
         e.setMinLines(minLines);
         e.setMinHeight(dp(76));
         e.setHint(hint);
-        e.setHintTextColor(Color.parseColor("#B5A5B0"));
+        e.setHintTextColor(Color.parseColor("#7E7488"));
         return e;
     }
 
@@ -284,45 +337,165 @@ public class MainActivity extends Activity {
         row.addView(b, lp);
     }
 
-    private void buildLockPasswordBanner(LinearLayout root) {
+    /** 顶部两张小卡片：独立制作声明 + 可展开的「重要提醒」。 */
+    private void buildTopCards(LinearLayout root) {
+        LinearLayout disclaimer = new LinearLayout(this);
+        disclaimer.setOrientation(LinearLayout.HORIZONTAL);
+        disclaimer.setGravity(Gravity.CENTER_VERTICAL);
+        disclaimer.setPadding(dp(12), dp(9), dp(12), dp(9));
+        disclaimer.setBackground(strokeBg(COLOR_CARD, COLOR_BORDER, 12));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(dlp, 0, 0, 0, 8);
+        disclaimer.setLayoutParams(dlp);
+        disclaimer.addView(tv("✦", 13, COLOR_ICE_DARK, true));
+        TextView dt = tv("本工具由 StarWishHi 独立制作，与三月七小助手团队及米哈游 / HoYoverse 无任何关联。",
+                11f, COLOR_SUB, false);
+        LinearLayout.LayoutParams dtp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        margin(dtp, 8, 0, 0, 0);
+        disclaimer.addView(dt, dtp);
+        root.addView(disclaimer);
+
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(strokeBg(Color.parseColor("#FFF0F0"), Color.parseColor("#F5A3A3"), 12));
-        box.setPadding(dp(14), dp(12), dp(14), dp(12));
-
-        box.addView(tv("⚠ 重要提醒：如果手机熄屏后开启定时，记得把手机的锁屏密码关闭！（密码/指纹锁屏会拦截自动拉起与点击）",
-                14, Color.parseColor("#D32F2F"), true));
-        TextView tip = tv("💡 不想关密码？可在手机「设置 → 安全/锁屏密码 → 智能锁 / 可信地点」把手机常放的位置添加为可信地点，到该地点即可免密解锁，无需关闭锁屏密码。添加后请先用「立即验证 → 熄屏唤醒测试」确认能正常解锁；部分手机会弹出位置权限或安全确认弹窗，需先点允许/确认。",
-                12f, Color.parseColor("#B71C1C"), false);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        margin(tp, 0, 6, 0, 0);
-        tip.setLayoutParams(tp);
-        box.addView(tip);
-
+        box.setBackground(strokeBg(Color.parseColor("#3A232C"), Color.parseColor("#8A4452"), 12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         margin(lp, 0, 0, 0, 10);
         box.setLayoutParams(lp);
+
+        final boolean[] expanded = {false};
+        LinearLayout head = horizontalRow(box, 0, 0);
+        head.setPadding(dp(12), dp(9), dp(12), dp(9));
+        head.addView(tv("⚠ 重要提醒", 13, Color.parseColor("#FF8A94"), true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView toggle = tv("右侧展开 ▾", 12, Color.parseColor("#FFB3BA"), false);
+        head.addView(toggle);
+
+        final LinearLayout detail = new LinearLayout(this);
+        detail.setOrientation(LinearLayout.VERTICAL);
+        detail.setPadding(dp(12), 0, dp(12), dp(11));
+        detail.setVisibility(View.GONE);
+        detail.addView(tv("如果手机熄屏后开启定时，记得把手机的锁屏密码关闭！（密码/指纹锁屏会拦截自动拉起与点击）",
+                12f, Color.parseColor("#FF8A94"), true));
+        TextView tip = tv("不想关密码？可在手机「设置 → 安全/锁屏密码 → 智能锁 / 可信地点」把手机常放的位置添加为可信地点，到该地点即可免密解锁，无需关闭锁屏密码。添加后请先用「立即验证 → 熄屏唤醒测试」确认能正常解锁；部分手机会弹出位置权限或安全确认弹窗，需先点允许/确认。",
+                11.5f, Color.parseColor("#FFB3BA"), false);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(tp, 0, 6, 0, 0);
+        tip.setLayoutParams(tp);
+        detail.addView(tip);
+        box.addView(detail);
+
+        head.setOnClickListener(v -> {
+            expanded[0] = !expanded[0];
+            detail.setVisibility(expanded[0] ? View.VISIBLE : View.GONE);
+            toggle.setText(expanded[0] ? "收起 ▴" : "右侧展开 ▾");
+        });
         root.addView(box);
     }
 
+    private void selectTab(int idx) {
+        currentTab = idx;
+        for (int i = 0; i < 4; i++) {
+            tabPages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
+            TextView b = tabButtons[i];
+            if (i == idx) {
+                GradientDrawable pill = bg(Color.parseColor("#8E2C5F"), 20);
+                b.setBackground(pill);
+                b.setTextColor(Color.WHITE);
+            } else {
+                b.setBackground(null);
+                b.setTextColor(COLOR_SUB);
+            }
+        }
+    }
+
+    /** 仿三月七小助手首页快捷双卡：权限自检状态 / 定时状态。 */
+    private void buildQuickCards(LinearLayout root) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(rlp, 0, 0, 0, 10);
+        row.setLayoutParams(rlp);
+
+        LinearLayout permCard = quickCard("✓", Color.parseColor("#2E8B6E"), "权限自检",
+                "点击查看强制自检", v -> selectTab(3));
+        LinearLayout timerCard = quickCard("✦", Color.parseColor("#9C2F63"), "每日定时",
+                "点击查看时间点", v -> selectTab(1));
+        row.addView(permCard, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        margin(gap, 10, 0, 0, 0);
+        row.addView(timerCard, gap);
+        root.addView(row);
+
+        LinearLayout statusCard = new LinearLayout(this);
+        statusCard.setOrientation(LinearLayout.VERTICAL);
+        statusCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        statusCard.setBackground(strokeBg(COLOR_CARD, COLOR_BORDER, 20));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(slp, 0, 0, 0, 10);
+        statusCard.setLayoutParams(slp);
+        statusCard.addView(tv("运行状态", 14, COLOR_TEXT, true));
+        statusCard.addView(tv("三月七小助手已锁定 · " +
+                (RunForegroundService.isRunning() ? "正在执行任务…" : "当前没有任务在运行"), 12f, COLOR_SUB, false));
+        root.addView(statusCard);
+    }
+
+    private LinearLayout quickCard(String icon, int iconColor, String title, String sub, View.OnClickListener click) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(14), dp(14), dp(14), dp(14));
+        c.setBackground(strokeBg(COLOR_CARD, COLOR_BORDER, 20));
+        c.setOnClickListener(click);
+        TextView ic = tv(icon, 20, Color.WHITE, true);
+        ic.setGravity(Gravity.CENTER);
+        GradientDrawable circle = bg(iconColor, 20);
+        c.addView(ic, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        TextView t = tv(title, 15, COLOR_TEXT, true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(tlp, 0, 12, 0, 2);
+        c.addView(t, tlp);
+        c.addView(tv(sub, 11.5f, COLOR_SUB, false));
+        return c;
+    }
+
     private void buildHeader(LinearLayout root) {
-        LinearLayout row = horizontalRow(root, 0, 4);
-        TextView badge = tv("✦", 24, Color.WHITE, true);
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.HORIZONTAL);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        banner.setPadding(dp(16), dp(16), dp(16), dp(16));
+        GradientDrawable hero = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.parseColor("#4A2439"), Color.parseColor("#342538"), Color.parseColor("#22384C")});
+        hero.setCornerRadius(dp(22));
+        hero.setStroke(dp(1), Color.parseColor("#6E415A"));
+        banner.setBackground(hero);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(blp, 0, 0, 0, 12);
+        banner.setLayoutParams(blp);
+
+        TextView badge = tv("✦", 26, Color.WHITE, true);
         badge.setGravity(Gravity.CENTER);
-        badge.setBackground(bg(COLOR_PINK, 26));
-        row.addView(badge, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        GradientDrawable star = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{COLOR_PINK, COLOR_ICE});
+        star.setCornerRadius(dp(26));
+        badge.setBackground(star);
+        banner.addView(badge, new LinearLayout.LayoutParams(dp(52), dp(52)));
 
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        margin(tp, 12, 0, 0, 0);
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        margin(tp, 14, 0, 0, 0);
         titleBox.setLayoutParams(tp);
-        titleBox.addView(tv("崩铁住校生救星", 22, COLOR_TEXT, true));
-        titleBox.addView(tv("多时间点 · 动作编排 · 自动唤醒小助手点日常", 12f, COLOR_SUB, false));
-        row.addView(titleBox);
+        titleBox.addView(tv("崩铁住校生救星", 22, COLOR_PINK_DARK, true));
+        titleBox.addView(tv("✧ 三月七小助手专属 · 定时唤醒 · 自动点日常 ✧", 11.5f, COLOR_ICE_DARK, false));
+        banner.addView(titleBox);
+        root.addView(banner);
     }
 
     private void buildTimerCard(LinearLayout root) {
@@ -603,7 +776,7 @@ public class MainActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackground(bg(Color.parseColor("#FAF4F7"), 12));
+            row.setBackground(bg(COLOR_CARD_ALT, 12));
             row.setPadding(dp(10), dp(8), dp(10), dp(8));
             LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -650,7 +823,7 @@ public class MainActivity extends Activity {
             });
             row.addView(sw);
 
-            Button del = makeBtn("删除", Color.parseColor("#F2ECEF"), COLOR_SUB, v -> {
+            Button del = makeBtn("删除", Color.parseColor("#3A3442"), COLOR_SUB, v -> {
                 if (slotList.size() <= 1) {
                     toast("至少保留一个时间点；不需要定时可直接关掉它右侧的开关或总开关");
                     return;
@@ -691,15 +864,17 @@ public class MainActivity extends Activity {
     private void buildTargetCard(LinearLayout root) {
         LinearLayout c = card(root, "目标应用与按钮", "已默认适配三月七小助手（top.m7a）的「开始日常 / 开始每日实训」按钮，并自动避开「停止」。");
 
-        c.addView(tv("目标应用包名", 13, COLOR_SUB, false));
+        c.addView(tv("目标应用（已锁定，仅支持三月七小助手）", 13, COLOR_SUB, false));
         LinearLayout pkgRow = horizontalRow(c, 4, 4);
-        editPackage = edit(Prefs.getTargetPackage(this), InputType.TYPE_CLASS_TEXT);
-        pkgRow.addView(editPackage, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button pickBtn = makeBtn("选择", COLOR_PINK_LIGHT, COLOR_PINK_DARK, v -> showAppPicker());
+        TextView lockedPkg = tv("✦ 三月七小助手  ·  " + Prefs.DEFAULT_PACKAGE, 14, COLOR_PINK_DARK, true);
+        lockedPkg.setBackground(strokeBg(Color.parseColor("#3B2433"), Color.parseColor("#7A4562"), 12));
+        lockedPkg.setPadding(dp(12), dp(10), dp(12), dp(10));
+        pkgRow.addView(lockedPkg, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button siteBtn = makeBtn("官网安装", COLOR_ICE_LIGHT, COLOR_ICE_DARK, v -> openOfficialSite());
         LinearLayout.LayoutParams pbp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         margin(pbp, 8, 0, 0, 0);
-        pkgRow.addView(pickBtn, pbp);
+        pkgRow.addView(siteBtn, pbp);
 
         pkgStatusView = tv("", 12.5f, COLOR_SUB, false);
         LinearLayout.LayoutParams pslp = new LinearLayout.LayoutParams(
@@ -822,8 +997,8 @@ public class MainActivity extends Activity {
         addHalfButton(r1, makeBtn("从 JSON 文件导入", COLOR_PINK_LIGHT, COLOR_PINK_DARK, v -> importFromFile()), false);
 
         LinearLayout r2 = horizontalRow(c, 0, 0);
-        addHalfButton(r2, makeBtn("复制规则到剪贴板", Color.parseColor("#F5F0F3"), COLOR_TEXT, v -> copyRulesToClipboard()), true);
-        addHalfButton(r2, makeBtn("从剪贴板导入规则", Color.parseColor("#F5F0F3"), COLOR_TEXT, v -> pasteRulesFromClipboard()), false);
+        addHalfButton(r2, makeBtn("复制规则到剪贴板", COLOR_CARD_ALT, COLOR_TEXT, v -> copyRulesToClipboard()), true);
+        addHalfButton(r2, makeBtn("从剪贴板导入规则", COLOR_CARD_ALT, COLOR_TEXT, v -> pasteRulesFromClipboard()), false);
     }
 
     private void buildPermissionCard(LinearLayout root) {
@@ -836,7 +1011,7 @@ public class MainActivity extends Activity {
                 + "• 电池设为无限制 / 不受电池优化：防止系统深度休眠延迟闹钟或直接杀掉本软件服务。\n"
                 + "注：国产机的「自启动 / 后台锁定」没有系统读取接口，点「去设置」按厂商说明开启后，请点「我已设好」确认；每次重新打开软件都会再次强制自检。电池项可在「设置 → 电池 → 应用耗电管理」里选「无限制」。",
                 11.5f, COLOR_SUB, false);
-        explain.setBackground(strokeBg(Color.parseColor("#FFF7FA"), Color.parseColor("#F3DCE6"), 10));
+        explain.setBackground(strokeBg(Color.parseColor("#2F2A36"), Color.parseColor("#443B4C"), 12));
         explain.setPadding(dp(10), dp(10), dp(10), dp(10));
         LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -853,6 +1028,12 @@ public class MainActivity extends Activity {
         if (permContainer == null) return;
         permContainer.removeAllViews();
         mandatoryMissing.clear();
+
+        boolean m7aInstalled = RunForegroundService.isTargetInstalled(this, Prefs.DEFAULT_PACKAGE);
+        addPermRow("三月七小助手已安装", m7aInstalled
+                ? "已检测到三月七小助手（top.m7a），可正常定时拉起"
+                : "必检：未检测到三月七小助手，将自动打开官网 " + M7A_OFFICIAL_SITE + " 下载安装",
+                m7aInstalled, "去官网安装", v -> openOfficialSite(), true);
 
         boolean a11yEnabled = AutoClickService.isServiceEnabled(this);
         boolean a11yConnected = AutoClickService.instance != null;
@@ -948,12 +1129,12 @@ public class MainActivity extends Activity {
         if (mandatoryMissing.isEmpty()) {
             summary = tv("✓ 强制自检已全部通过：必检项均已就绪，熄屏定时可正常触发",
                     12.5f, COLOR_GREEN, true);
-            summary.setBackground(strokeBg(Color.parseColor("#EEF8F0"), Color.parseColor("#A5D6A7"), 10));
+            summary.setBackground(strokeBg(Color.parseColor("#1E3A31"), Color.parseColor("#3E8E6E"), 12));
         } else {
             summary = tv("✕ 强制自检未通过（" + mandatoryMissing.size() + " 项必检未就绪：" +
                     TextUtils.join("、", mandatoryMissing) + "）— 请点各行按钮全部变绿后再开启定时",
                     12.5f, COLOR_RED, true);
-            summary.setBackground(strokeBg(Color.parseColor("#FFF0F0"), Color.parseColor("#F5A3A3"), 10));
+            summary.setBackground(strokeBg(Color.parseColor("#3A232C"), Color.parseColor("#8A4452"), 12));
         }
         summary.setPadding(dp(10), dp(10), dp(10), dp(10));
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
@@ -990,6 +1171,22 @@ public class MainActivity extends Activity {
                     bypassMandatoryCheck = false;
                 })
                 .show();
+    }
+
+    private void openOfficialSite() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(M7A_OFFICIAL_SITE)));
+        } catch (Throwable t) {
+            toast("无法自动打开浏览器，请手动访问 " + M7A_OFFICIAL_SITE);
+        }
+    }
+
+    /** 检测三月七小助手是否安装；未安装则提示并自动打开官网 https://m7a.top/ 。 */
+    private boolean ensureM7aInstalledOrOpenSite() {
+        if (RunForegroundService.isTargetInstalled(this, Prefs.DEFAULT_PACKAGE)) return true;
+        toast("未检测到三月七小助手，正在打开官网 " + M7A_OFFICIAL_SITE + " 供安装");
+        openOfficialSite();
+        return false;
     }
 
     /** 自启动 + 后台锁定/后台弹出界面：两枚按钮（去设置 / 我已设好），每次冷启动重新确认。 */
@@ -1087,9 +1284,15 @@ public class MainActivity extends Activity {
     private void buildTestCard(LinearLayout root) {
         LinearLayout c = card(root, "立即验证", "测试会马上走一遍「前置步骤 -> 打开小助手 -> 找按钮点击 -> 后置步骤」完整流程，不影响已设定的每日定时。");
 
-        Button testBtn = makeBtn("立即测试一次（含自定义前后步骤）", COLOR_PINK, Color.WHITE, v -> runTestNow());
-        c.addView(testBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button testBtn = makeBtn("▶  立即验证一次", COLOR_PINK, COLOR_BG, v -> runTestNow());
+        testBtn.setBackground(bg(COLOR_PINK, 28));
+        testBtn.setTextSize(16f);
+        testBtn.setMinHeight(dp(54));
+        testBtn.setMinimumHeight(dp(54));
+        LinearLayout.LayoutParams tbp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(tbp, 0, 4, 0, 10);
+        c.addView(testBtn, tbp);
 
         Button screenOffTestBtn = makeBtn("熄屏唤醒测试（先关屏，等 3 秒自动亮屏再执行）",
                 COLOR_PINK_LIGHT, COLOR_PINK_DARK, v -> runScreenOffTestNow());
@@ -1106,15 +1309,11 @@ public class MainActivity extends Activity {
         screenOffHint.setLayoutParams(sohp);
         c.addView(screenOffHint);
 
-        Button manualOpenBtn = makeBtn("仅打开三月七小助手（检查首页按钮文字）", Color.parseColor("#F5F0F3"), COLOR_TEXT,
+        Button manualOpenBtn = makeBtn("仅打开三月七小助手（检查首页按钮文字）", COLOR_CARD_ALT, COLOR_TEXT,
                 v -> {
                     saveSettings(switchEnabled.isChecked());
-                    String pkg = Prefs.getTargetPackage(this);
-                    if (!RunForegroundService.isTargetInstalled(this, pkg)) {
-                        toast("未检测到已安装目标应用：" + pkg);
-                        return;
-                    }
-                    RunForegroundService.launchTargetDirect(this, pkg);
+                    if (!ensureM7aInstalledOrOpenSite()) return;
+                    RunForegroundService.launchTargetDirect(this, Prefs.DEFAULT_PACKAGE);
                 });
         LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1124,15 +1323,15 @@ public class MainActivity extends Activity {
 
     private void buildLogCard(LinearLayout root) {
         LinearLayout c = card(root, "运行日志（含每一步动作记录）", null);
-        Button clearBtn = makeBtn("清空日志", Color.parseColor("#F5F0F3"), COLOR_SUB, v -> {
+        Button clearBtn = makeBtn("清空日志", COLOR_CARD_ALT, COLOR_SUB, v -> {
             LogStore.clear(this);
             logView.setText(LogStore.get(this));
         });
         c.addView(clearBtn);
 
-        logView = tv(LogStore.get(this), 11.5f, Color.parseColor("#4E4354"), false);
+        logView = tv(LogStore.get(this), 11.5f, Color.parseColor("#D9CFE0"), false);
         logView.setTypeface(Typeface.MONOSPACE);
-        logView.setBackground(bg(Color.parseColor("#FAF4F7"), 12));
+        logView.setBackground(bg(COLOR_CARD_ALT, 12));
         logView.setPadding(dp(12), dp(12), dp(12), dp(12));
         logView.setTextIsSelectable(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1150,7 +1349,6 @@ public class MainActivity extends Activity {
 
     private void loadInputsFromPrefs() {
         slotList = Prefs.getScheduleSlots(this);
-        editPackage.setText(Prefs.getTargetPackage(this));
         editKeywords.setText(Prefs.getKeywordsRaw(this));
         editTimeout.setText(String.valueOf(Prefs.getTimeoutSec(this)));
         switchAutoHome.setChecked(Prefs.isAutoHomeTab(this));
@@ -1171,8 +1369,7 @@ public class MainActivity extends Activity {
     }
 
     private void saveSettings(boolean enableFlag) {
-        String pkg = editPackage.getText().toString().trim();
-        if (pkg.isEmpty()) pkg = Prefs.DEFAULT_PACKAGE;
+        String pkg = Prefs.DEFAULT_PACKAGE;
         String kws = editKeywords.getText().toString().trim();
         if (kws.isEmpty()) kws = Prefs.DEFAULT_KEYWORDS;
         int timeout = Prefs.getTimeoutSec(this);
@@ -1198,15 +1395,8 @@ public class MainActivity extends Activity {
 
     private void runTestNow() {
         saveSettings(switchEnabled.isChecked());
-        final String pkg = Prefs.getTargetPackage(this);
-        if (!RunForegroundService.isTargetInstalled(this, pkg)) {
-            new AlertDialog.Builder(this)
-                    .setTitle("未检测到三月七小助手")
-                    .setMessage("包名「" + pkg + "」在当前手机上没有安装或不可启动。\n\n如果你安装的是其他助手，请通过「选择」按钮换成正确包名。")
-                    .setPositiveButton("知道了", null)
-                    .show();
-            return;
-        }
+        final String pkg = Prefs.DEFAULT_PACKAGE;
+        if (!ensureM7aInstalledOrOpenSite()) return;
         if (RunForegroundService.isRunning()) {
             toast("上一次执行还在进行中（可能在等待后续步骤），请稍候或看通知栏状态");
             return;
@@ -1228,15 +1418,8 @@ public class MainActivity extends Activity {
 
     private void runScreenOffTestNow() {
         saveSettings(switchEnabled.isChecked());
-        String pkg = Prefs.getTargetPackage(this);
-        if (!RunForegroundService.isTargetInstalled(this, pkg)) {
-            new AlertDialog.Builder(this)
-                    .setTitle("未检测到三月七小助手")
-                    .setMessage("包名「" + pkg + "」在当前手机上没有安装或不可启动。")
-                    .setPositiveButton("知道了", null)
-                    .show();
-            return;
-        }
+        String pkg = Prefs.DEFAULT_PACKAGE;
+        if (!ensureM7aInstalledOrOpenSite()) return;
         if (RunForegroundService.isRunning()) {
             toast("上一次执行还在进行中，请稍候再试");
             return;
@@ -1316,11 +1499,10 @@ public class MainActivity extends Activity {
                 nextRunView.setText("定时总开关当前未开启 · 已配置 " + slotList.size() + " 个时间点");
             }
         }
-        if (pkgStatusView != null && editPackage != null) {
-            String pkg = editPackage.getText().toString().trim();
-            boolean installed = RunForegroundService.isTargetInstalled(this, pkg);
-            pkgStatusView.setText(installed ? "✓ 已检测到目标应用已安装" : "⚠ 未检测到该包名的应用（保存后请确认包名无误）");
-            pkgStatusView.setTextColor(installed ? COLOR_GREEN : COLOR_SUB);
+        if (pkgStatusView != null) {
+            boolean installed = RunForegroundService.isTargetInstalled(this, Prefs.DEFAULT_PACKAGE);
+            pkgStatusView.setText(installed ? "✓ 已检测到三月七小助手（top.m7a）" : "⚠ 未检测到三月七小助手，将自动打开官网安装");
+            pkgStatusView.setTextColor(installed ? COLOR_GREEN : COLOR_RED);
         }
     }
 
@@ -1446,40 +1628,6 @@ public class MainActivity extends Activity {
                     .setPositiveButton("知道了", null)
                     .show();
         }
-    }
-
-    private void showAppPicker() {
-        final List<String[]> apps = new ArrayList<>();
-        PackageManager pm = getPackageManager();
-        Map<String, String> map = new LinkedHashMap<>();
-        try {
-            List<ResolveInfo> ris = pm.queryIntentActivities(
-                    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
-            for (ResolveInfo r : ris) {
-                if (r.activityInfo != null && r.activityInfo.packageName != null) {
-                    String p = r.activityInfo.packageName;
-                    String label = String.valueOf(r.loadLabel(pm));
-                    if (!map.containsKey(p)) map.put(p, label);
-                }
-            }
-        } catch (Throwable ignored) {}
-        List<String> keys = new ArrayList<>(map.keySet());
-        Collections.sort(keys, (a, b) -> {
-            if (a.equals(Prefs.DEFAULT_PACKAGE)) return -1;
-            if (b.equals(Prefs.DEFAULT_PACKAGE)) return 1;
-            return map.get(a).compareToIgnoreCase(map.get(b));
-        });
-        for (String p : keys) apps.add(new String[]{map.get(p), p});
-        String[] items = new String[apps.size()];
-        for (int i = 0; i < apps.size(); i++) items[i] = apps.get(i)[0] + "\n" + apps.get(i)[1];
-        new AlertDialog.Builder(this)
-                .setTitle("选择要定时启动的应用")
-                .setItems(items, (d, which) -> {
-                    editPackage.setText(apps.get(which)[1]);
-                    refreshStatusOnly();
-                })
-                .setNegativeButton("取消", null)
-                .show();
     }
 
     private String[] detectBrandInfo() {
