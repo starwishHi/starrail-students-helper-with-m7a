@@ -1,0 +1,571 @@
+package com.m7auto.timer;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 无障碍自动点击服务：仅在执行任务期间主动扫描目标包名窗口，
+ * 查找「开始…」按钮并点击，绝不匹配「停止 / 暂停」按钮。
+ */
+public class AutoClickService extends AccessibilityService {
+    public static volatile AutoClickService instance;
+
+    public interface ClickCallback {
+        void onProgress(String text);
+        void onDone(boolean success, String message);
+    }
+
+    private static class Candidate {
+        AccessibilityNodeInfo clickNode;
+        AccessibilityNodeInfo boundsNode;
+        String label;
+        String compact;
+        int keywordIndex;
+        boolean exact;
+        int top;
+    }
+
+    private Handler handler;
+    private boolean active = false;
+    private ClickCallback callback;
+    private String targetPackage;
+    private List<String> keywords = new ArrayList<>();
+    private long startElapsed;
+    private long timeoutMs;
+    private long lastAttemptAt = 0L;
+    private long verifyAfterAt = 0L;
+    private long lastProgressAt = 0L;
+    private int attempts = 0;
+    private int homeTabClicks = 0;
+    private boolean autoHomeTab = true;
+    private boolean sawTargetWindow = false;
+    private String firstMatchedLabel = null;
+    private String lastSeenSummary = "";
+    private boolean blockingHintClickedPage = false;
+    private String blockReason = null;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        handler = new Handler(Looper.getMainLooper());
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        instance = this;
+        if (handler == null) handler = new Handler(Looper.getMainLooper());
+        try {
+            android.accessibilityservice.AccessibilityServiceInfo info = getServiceInfo();
+            if (info != null) {
+                info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                        | android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+                setServiceInfo(info);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        stopClickTask();
+        if (instance == this) instance = null;
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    public void onDestroy() {
+        stopClickTask();
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        // 使用定时轮询窗口树，不依赖事件触发，避免息屏/窗口动画丢事件。
+    }
+
+    @Override
+    public void onInterrupt() {
+        stopClickTask();
+    }
+
+    public static boolean isServiceEnabled(Context c) {
+        try {
+            AccessibilityManager am = (AccessibilityManager) c.getSystemService(Context.ACCESSIBILITY_SERVICE);
+            if (am != null) {
+                List<android.accessibilityservice.AccessibilityServiceInfo> list =
+                        am.getEnabledAccessibilityServiceList(
+                                android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+                if (list != null) {
+                    for (android.accessibilityservice.AccessibilityServiceInfo info : list) {
+                        if (info.getResolveInfo() != null && info.getResolveInfo().serviceInfo != null) {
+                            String pkg = info.getResolveInfo().serviceInfo.packageName;
+                            String cls = info.getResolveInfo().serviceInfo.name;
+                            if (c.getPackageName().equals(pkg) && AutoClickService.class.getName().equals(cls)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        // 兜底：读取安全设置字符串
+        try {
+            String s = android.provider.Settings.Secure.getString(
+                    c.getContentResolver(), android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (s != null) {
+                String shortName = c.getPackageName() + "/.AutoClickService";
+                String fullName = c.getPackageName() + "/" + AutoClickService.class.getName();
+                for (String item : s.split(":")) {
+                    if (item.equalsIgnoreCase(fullName) || item.equalsIgnoreCase(shortName)) return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return instance != null;
+    }
+
+    public boolean isClickTaskActive() {
+        return active;
+    }
+
+    public boolean isPackageVisible(String pkg) {
+        List<AccessibilityNodeInfo> roots = collectRoots(pkg);
+        return !roots.isEmpty();
+    }
+
+    public synchronized boolean startClickTask(String pkg, List<String> kws, int timeoutSec,
+                                                boolean autoHome, boolean ignoreCooldown,
+                                                ClickCallback cb) {
+        if (handler == null) handler = new Handler(Looper.getMainLooper());
+        stopClickTaskLocked();
+        if (!ignoreCooldown) {
+            long sinceLast = System.currentTimeMillis() - Prefs.getLastSuccess(this);
+            if (Prefs.getLastSuccess(this) > 0 && sinceLast < 5 * 60 * 1000L) {
+                if (cb != null) cb.onDone(true, "距离上次成功点击不足 5 分钟，为避免重复操作已自动跳过");
+                return true;
+            }
+        }
+        this.targetPackage = pkg;
+        this.keywords = new ArrayList<>(kws);
+        this.autoHomeTab = autoHome;
+        this.timeoutMs = Math.max(15, Math.min(180, timeoutSec)) * 1000L;
+        this.startElapsed = SystemClock.elapsedRealtime();
+        this.lastAttemptAt = 0L;
+        this.verifyAfterAt = 0L;
+        this.lastProgressAt = 0L;
+        this.attempts = 0;
+        this.homeTabClicks = 0;
+        this.sawTargetWindow = false;
+        this.firstMatchedLabel = null;
+        this.lastSeenSummary = "";
+        this.blockReason = null;
+        this.callback = cb;
+        this.active = true;
+        handler.post(tickRunnable);
+        return true;
+    }
+
+    public void stopClickTask() {
+        if (handler == null) return;
+        handler.post(this::stopClickTaskLocked);
+    }
+
+    private synchronized void stopClickTaskLocked() {
+        active = false;
+        callback = null;
+        if (handler != null) handler.removeCallbacks(tickRunnable);
+    }
+
+    private void finish(boolean success, String message) {
+        ClickCallback cb;
+        synchronized (this) {
+            if (!active) return;
+            active = false;
+            cb = callback;
+            callback = null;
+        }
+        if (handler != null) handler.removeCallbacks(tickRunnable);
+        if (cb != null) cb.onDone(success, message);
+    }
+
+    private final Runnable tickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!active) return;
+            try {
+                doTick();
+            } catch (Throwable t) {
+                // 单轮异常不中断整个重试周期
+                scheduleNext(1800L);
+            }
+        }
+    };
+
+    private void scheduleNext(long delayMs) {
+        if (active && handler != null) handler.postDelayed(tickRunnable, delayMs);
+    }
+
+    private void notifyProgress(String msg) {
+        ClickCallback cb = callback;
+        if (cb != null) cb.onProgress(msg);
+    }
+
+    private void doTick() {
+        long now = SystemClock.elapsedRealtime();
+        long elapsed = now - startElapsed;
+        if (elapsed > timeoutMs) {
+            String msg;
+            if (!sawTargetWindow) {
+                msg = "等待超时：目标应用窗口一直未出现在前台（包名 " + targetPackage + "）。可能被系统拦截了后台弹出界面，或屏幕仍处于密码锁屏状态。";
+            } else if (blockReason != null) {
+                msg = blockReason;
+            } else {
+                msg = "超时未找到或未能点击开始按钮。当前页面可见文字：" + (lastSeenSummary.isEmpty() ? "（无）" : lastSeenSummary)
+                        + "。请确认小助手停留在首页且已选好首页任务。";
+            }
+            finish(false, msg);
+            return;
+        }
+
+        List<AccessibilityNodeInfo> roots = collectRoots(targetPackage);
+        if (roots.isEmpty()) {
+            if (now - lastProgressAt > 9000L) {
+                lastProgressAt = now;
+                notifyProgress("正在等待小助手界面加载（包名 " + targetPackage + "）…");
+            }
+            scheduleNext(1500L);
+            return;
+        }
+        sawTargetWindow = true;
+
+        // 检查前置阻断状态（未选首页任务 / 权限未就绪）
+        updateBlockState(roots);
+
+        List<Candidate> candidates = findCandidates(roots, keywords);
+        if (!candidates.isEmpty()) {
+            // 若刚点击过，先等待界面响应，不要连续猛点
+            if (lastAttemptAt > 0L && now < verifyAfterAt) {
+                scheduleNext(800L);
+                return;
+            }
+            if (attempts >= 3) {
+                finish(false, "已尝试点击「" + firstMatchedLabel + "」3 次但按钮状态未变化，可能被系统弹窗/悬浮窗遮挡，请打开小助手检查。");
+                return;
+            }
+            Candidate best = candidates.get(0);
+            if (firstMatchedLabel == null) firstMatchedLabel = best.label;
+            attempts++;
+            lastAttemptAt = now;
+            verifyAfterAt = now + 3500L;
+
+            boolean clicked = false;
+            String method;
+            if (attempts == 1) {
+                clicked = best.clickNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                method = clicked ? "无障碍动作点击" : "坐标手势兜底";
+                if (!clicked) {
+                    clicked = tapCandidate(best);
+                }
+            } else {
+                // 第二次及以后优先用真实坐标手势模拟手指点击
+                clicked = tapCandidate(best);
+                if (!clicked) clicked = best.clickNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                method = "坐标手势模拟点击";
+            }
+            notifyProgress("第 " + attempts + " 次点击「" + best.label + "」（" + method + "），正在确认运行状态…");
+            scheduleNext(3600L);
+            return;
+        }
+
+        // 没有找到开始按钮：若按钮已是「停止」，说明小助手已经在运行，算成功且不重复点。
+        if (elapsed >= 2500L && hasBottomButton(roots, "停止")) {
+            Prefs.setLastSuccess(this, System.currentTimeMillis());
+            if (attempts > 0 && firstMatchedLabel != null) {
+                finish(true, "已成功点击「" + firstMatchedLabel + "」，底部按钮已变为「停止」，任务开始运行");
+            } else {
+                finish(true, "小助手已处于运行状态（底部大按钮为「停止」），无需重复点击");
+            }
+            return;
+        }
+
+        // 若首页标签页不在首页，尝试点底部「首页」标签（最多 2 次）。
+        if (autoHomeTab && homeTabClicks < 2 && elapsed >= 11000L * (homeTabClicks + 1)) {
+            Candidate home = findExactTextNode(roots, "首页");
+            if (home != null) {
+                homeTabClicks++;
+                boolean ok = home.clickNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                if (!ok) tapCandidate(home);
+                notifyProgress("未看到开始按钮，已点击底部「首页」标签返回首页…");
+                scheduleNext(2000L);
+                return;
+            }
+        }
+
+        if (now - lastProgressAt > 10000L) {
+            lastProgressAt = now;
+            notifyProgress(blockReason != null ? blockReason : "已打开小助手，正在查找「" + joinKeywords() + "」按钮…");
+        }
+        scheduleNext(1500L);
+    }
+
+    private String joinKeywords() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < keywords.size(); i++) {
+            if (i > 0) sb.append(" / ");
+            sb.append(keywords.get(i));
+        }
+        return sb.toString();
+    }
+
+    private void updateBlockState(List<AccessibilityNodeInfo> roots) {
+        lastSeenSummary = summarizeVisible(roots, 8);
+        String compactSummary = compact(lastSeenSummary);
+        if (compactSummary.contains("去打开要做的事")) {
+            blockReason = "小助手首页还没有选定任务（显示「去打开要做的事」），请先手动打开小助手选好首页任务";
+        } else if (compactSummary.contains("去完成授权")) {
+            blockReason = "小助手尚未完成运行权限准备（显示「去完成授权」，如 Shizuku 未启动），请先在小助手里完成授权";
+        } else {
+            blockReason = null;
+        }
+    }
+
+    private List<AccessibilityNodeInfo> collectRoots(String pkg) {
+        List<AccessibilityNodeInfo> out = new ArrayList<>();
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo w : windows) {
+                    try {
+                        if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                        AccessibilityNodeInfo r = w.getRoot();
+                        if (r != null && pkg.equals(String.valueOf(r.getPackageName()))) {
+                            out.add(r);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+            if (activeRoot != null && pkg.equals(String.valueOf(activeRoot.getPackageName()))) {
+                boolean dup = false;
+                for (AccessibilityNodeInfo r : out) {
+                    if (sameNode(r, activeRoot)) { dup = true; break; }
+                }
+                if (!dup) out.add(activeRoot);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static boolean sameNode(AccessibilityNodeInfo a, AccessibilityNodeInfo b) {
+        try {
+            return a.equals(b);
+        } catch (Throwable t) {
+            return a == b;
+        }
+    }
+
+    private static String nodeText(AccessibilityNodeInfo n) {
+        if (n == null) return "";
+        CharSequence t = n.getText();
+        CharSequence d = n.getContentDescription();
+        String s1 = t == null ? "" : t.toString();
+        String s2 = d == null ? "" : d.toString();
+        if (s1.isEmpty()) return s2.trim();
+        if (s2.isEmpty() || s1.contains(s2)) return s1.trim();
+        return (s1 + " " + s2).trim();
+    }
+
+    private static String compact(String s) {
+        return s == null ? "" : s.replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+    }
+
+    private List<Candidate> findCandidates(List<AccessibilityNodeInfo> roots, List<String> kws) {
+        List<Candidate> all = new ArrayList<>();
+        int[] counter = new int[1];
+        for (AccessibilityNodeInfo r : roots) {
+            walk(r, counter, new NodeVisitor() {
+                @Override public void visit(AccessibilityNodeInfo n) {
+                    if (!safeEnabled(n)) return;
+                    String raw = nodeText(n);
+                    if (raw.isEmpty()) return;
+                    String c = compact(raw);
+                    if (c.contains("停止") || c.contains("暂停") || c.contains("取消")) return;
+                    AccessibilityNodeInfo clickable = findClickable(n, 6);
+                    if (clickable == null) return;
+                    for (int i = 0; i < kws.size(); i++) {
+                        String k = compact(kws.get(i));
+                        if (k.isEmpty()) continue;
+                        boolean exact = c.equals(k);
+                        boolean prefix = c.startsWith(k);
+                        if (exact || prefix) {
+                            Candidate cand = new Candidate();
+                            cand.clickNode = clickable;
+                            cand.boundsNode = n;
+                            cand.label = raw;
+                            cand.compact = c;
+                            cand.keywordIndex = i;
+                            cand.exact = exact;
+                            Rect rect = new Rect();
+                            n.getBoundsInScreen(rect);
+                            cand.top = rect.top;
+                            all.add(cand);
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+        Collections.sort(all, new Comparator<Candidate>() {
+            @Override public int compare(Candidate a, Candidate b) {
+                if (a.exact != b.exact) return a.exact ? -1 : 1;
+                if (a.keywordIndex != b.keywordIndex) return Integer.compare(a.keywordIndex, b.keywordIndex);
+                if (a.top != b.top) return Integer.compare(b.top, a.top); // 越靠底部越优先（首页大按钮固定在底部）
+                return Integer.compare(a.label.length(), b.label.length());
+            }
+        });
+        return all;
+    }
+
+    private interface NodeVisitor {
+        void visit(AccessibilityNodeInfo n);
+    }
+
+    private static void walk(AccessibilityNodeInfo node, int[] counter, NodeVisitor visitor) {
+        if (node == null || counter[0] >= 4000) return;
+        counter[0]++;
+        visitor.visit(node);
+        try {
+            int count = node.getChildCount();
+            for (int i = 0; i < count && i < 80; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) walk(child, counter, visitor);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean safeEnabled(AccessibilityNodeInfo n) {
+        try {
+            return n.isEnabled();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static AccessibilityNodeInfo findClickable(AccessibilityNodeInfo n, int maxUp) {
+        AccessibilityNodeInfo cur = n;
+        for (int i = 0; i <= maxUp && cur != null; i++) {
+            try {
+                if (cur.isClickable()) {
+                    // 可点击父按钮处于 disabled（加载/检查中）时不当作可点按钮
+                    return cur.isEnabled() ? cur : null;
+                }
+            } catch (Throwable ignored) {}
+            try {
+                cur = cur.getParent();
+            } catch (Throwable t) {
+                cur = null;
+            }
+        }
+        return null;
+    }
+
+    private boolean tapCandidate(Candidate cand) {
+        try {
+            Rect r = new Rect();
+            cand.boundsNode.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0) cand.clickNode.getBoundsInScreen(r);
+            float x = r.exactCenterX();
+            float y = r.exactCenterY();
+            if (x <= 0 || y <= 0) return false;
+            Path path = new Path();
+            path.moveTo(x, y);
+            GestureDescription gd = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0L, 90L))
+                    .build();
+            return dispatchGesture(gd, null, null);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean hasBottomButton(List<AccessibilityNodeInfo> roots, String exactText) {
+        Candidate c = findExactTextNode(roots, exactText);
+        if (c == null) return false;
+        Rect r = new Rect();
+        c.boundsNode.getBoundsInScreen(r);
+        // 底部大按钮一般在屏幕下半部分
+        Rect first = new Rect();
+        roots.get(0).getBoundsInScreen(first);
+        int screenBottom = first.bottom > 0 ? first.bottom : 2000;
+        return r.centerY() > screenBottom * 0.4f;
+    }
+
+    private Candidate findExactTextNode(List<AccessibilityNodeInfo> roots, String exact) {
+        final String target = compact(exact);
+        final Candidate[] best = new Candidate[1];
+        int[] counter = new int[1];
+        for (AccessibilityNodeInfo r : roots) {
+            walk(r, counter, new NodeVisitor() {
+                @Override public void visit(AccessibilityNodeInfo n) {
+                    if (!safeEnabled(n)) return;
+                    String c = compact(nodeText(n));
+                    if (!c.equals(target)) return;
+                    AccessibilityNodeInfo clickable = findClickable(n, 5);
+                    if (clickable == null) return;
+                    Rect rect = new Rect();
+                    n.getBoundsInScreen(rect);
+                    if (best[0] == null || rect.top > best[0].top) {
+                        Candidate cand = new Candidate();
+                        cand.clickNode = clickable;
+                        cand.boundsNode = n;
+                        cand.label = nodeText(n);
+                        cand.top = rect.top;
+                        best[0] = cand;
+                    }
+                }
+            });
+        }
+        return best[0];
+    }
+
+    private String summarizeVisible(List<AccessibilityNodeInfo> roots, int maxItems) {
+        List<String> items = new ArrayList<>();
+        int[] counter = new int[1];
+        for (AccessibilityNodeInfo r : roots) {
+            walk(r, counter, new NodeVisitor() {
+                @Override public void visit(AccessibilityNodeInfo n) {
+                    if (items.size() >= maxItems) return;
+                    String t = nodeText(n).trim();
+                    if (t.isEmpty() || t.length() > 24) return;
+                    for (String s : items) if (s.equals(t)) return;
+                    items.add(t);
+                }
+            });
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(" | ");
+            sb.append(items.get(i));
+        }
+        return sb.toString();
+    }
+}

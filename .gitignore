@@ -1,0 +1,29 @@
+# Build outputs
+build/
+**/build/
+dist/
+*.apk
+*.idsig
+*.ap_
+*.dex
+
+# Android / Gradle / IDE
+.gradle/
+local.properties
+.idea/
+*.iml
+.cxx/
+.externalNativeBuild/
+.kotlin/
+
+# Signing (never commit private keys or passwords)
+keystore/*.jks
+keystore/*.keystore
+keystore/keystore.properties
+*.jks
+*.keystore
+
+# OS / Python
+.DS_Store
+Thumbs.db
+__pycache__/

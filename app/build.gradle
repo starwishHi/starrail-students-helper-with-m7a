@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+}
+
+def keystorePropsFile = rootProject.file('keystore/keystore.properties')
+def hasLocalKeystore = keystorePropsFile.exists()
+def keystoreProps = new Properties()
+if (hasLocalKeystore) {
+    keystoreProps.load(new FileInputStream(keystorePropsFile))
+}
+
+android {
+    namespace 'com.m7auto.timer'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.m7auto.timer'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    if (hasLocalKeystore) {
+        signingConfigs {
+            release {
+                storeFile rootProject.file("keystore/${keystoreProps['storeFile']}")
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // 有本地 keystore.properties 时用正式签名；否则退回 debug 签名方便直接运行。
+            signingConfig hasLocalKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+}
