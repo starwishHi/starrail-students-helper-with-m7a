@@ -47,7 +47,8 @@ public final class AlarmScheduler {
             boolean canExact = Prefs.canExactAlarm(c);
             for (Prefs.ScheduleSlot s : slots) {
                 if (!s.enabled || used >= Prefs.MAX_SLOTS) continue;
-                long at = s.nextTriggerMillis();
+                long at = Prefs.nextTriggerForSlot(c, s);
+                if (at <= 0L) continue; // 当前星期/工作日规则下无可触发日期
                 if (seenTriggers.contains(at)) continue; // 同一时刻去重，避免连弹两次
                 seenTriggers.add(at);
 

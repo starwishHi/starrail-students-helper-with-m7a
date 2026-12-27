@@ -41,6 +41,11 @@ public final class ConfigCodec {
             root.put("autoHomeTab", Prefs.isAutoHomeTab(c));
             root.put("preSteps", Prefs.getPreSteps(c));
             root.put("postSteps", Prefs.getPostSteps(c));
+            boolean[] wd = Prefs.getWeekDays(c);
+            JSONArray wdArr = new JSONArray();
+            for (boolean b : wd) wdArr.put(b);
+            root.put("weekDays", wdArr);
+            root.put("workdayOnly", Prefs.isWorkdayOnly(c));
             return root.toString(2);
         } catch (JSONException e) {
             return "{}";
@@ -72,6 +77,14 @@ public final class ConfigCodec {
             boolean autoHome = root.optBoolean("autoHomeTab", Prefs.isAutoHomeTab(c));
             String preSteps = root.optString("preSteps", "");
             String postSteps = root.optString("postSteps", "");
+
+            boolean[] weekDays = Prefs.getWeekDays(c);
+            if (root.has("weekDays")) {
+                JSONArray wa = root.getJSONArray("weekDays");
+                if (wa.length() != 7) throw new IllegalArgumentException("weekDays 必须是包含 7 个布尔值的数组（周一到周日）");
+                for (int i = 0; i < 7; i++) weekDays[i] = wa.getBoolean(i);
+            }
+            boolean workdayOnly = root.optBoolean("workdayOnly", Prefs.isWorkdayOnly(c));
 
             List<Prefs.ScheduleSlot> slots = new ArrayList<>();
             Set<String> seen = new HashSet<>();
@@ -117,6 +130,7 @@ public final class ConfigCodec {
                     .putString(Prefs.KEY_POST_STEPS, postSteps)
                     .apply();
 
+            Prefs.saveDayFilter(c, weekDays, workdayOnly);
             AlarmScheduler.schedule(c);
         } catch (IllegalArgumentException e) {
             throw e;

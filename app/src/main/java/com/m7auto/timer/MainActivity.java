@@ -64,6 +64,7 @@ public class MainActivity extends Activity {
 
     private static final int REQ_EXPORT_FILE = 4001;
     private static final int REQ_IMPORT_FILE = 4002;
+    private static final int REQ_HOLIDAY_FILE = 4003;
 
     private List<Prefs.ScheduleSlot> slotList = new ArrayList<>();
     private LinearLayout slotsContainer;
@@ -79,6 +80,9 @@ public class MainActivity extends Activity {
     private LinearLayout permContainer;
     private TextView logView;
     private Dialog noticeDialog;
+    private final CheckBox[] weekCheckBoxes = new CheckBox[7];
+    private CheckBox workdayOnlyBox;
+    private TextView dayFilterHintView;
 
     private final Handler refreshHandler = new Handler(Looper.getMainLooper());
     private final Runnable periodicRefresh = new Runnable() {
@@ -334,6 +338,8 @@ public class MainActivity extends Activity {
         c.addView(addBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        buildDayFilterSection(c);
+
         Button saveBtn = makeBtn("保存所有设置（含包名/关键词/步骤）", COLOR_PINK, Color.WHITE, v -> {
             saveSettings(switchEnabled.isChecked());
             long next = AlarmScheduler.schedule(this);
@@ -346,6 +352,123 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         margin(sp, 0, 10, 0, 0);
         c.addView(saveBtn, sp);
+    }
+
+    private void buildDayFilterSection(LinearLayout c) {
+        TextView label = tv("执行星期（勾选每周在哪些天自动运行）", 13.5f, COLOR_TEXT, true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(lp, 0, 14, 0, 4);
+        label.setLayoutParams(lp);
+        c.addView(label);
+
+        String[] names = {"周一", "周二", "周三", "周四", "周五", "周六", "周日"};
+        boolean[] wd = Prefs.getWeekDays(this);
+        LinearLayout rowA = horizontalRow(c, 0, 0);
+        LinearLayout rowB = horizontalRow(c, 0, 2);
+        for (int i = 0; i < 7; i++) {
+            CheckBox cb = new CheckBox(this);
+            cb.setText(names[i]);
+            cb.setTextSize(14);
+            cb.setTextColor(COLOR_TEXT);
+            cb.setChecked(wd[i]);
+            cb.setMinWidth(0);
+            cb.setMinimumWidth(0);
+            cb.setPadding(0, dp(4), dp(4), dp(4));
+            cb.setOnClickListener(v -> onDayFilterEdited());
+            weekCheckBoxes[i] = cb;
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < 4) rowA.addView(cb, blp);
+            else rowB.addView(cb, blp);
+        }
+
+        workdayOnlyBox = new CheckBox(this);
+        workdayOnlyBox.setText("工作日（自动跳过调休）");
+        workdayOnlyBox.setTextSize(15);
+        workdayOnlyBox.setTextColor(COLOR_TEXT);
+        workdayOnlyBox.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        workdayOnlyBox.setChecked(Prefs.isWorkdayOnly(this));
+        workdayOnlyBox.setPadding(0, dp(2), 0, dp(2));
+        workdayOnlyBox.setOnClickListener(v -> onDayFilterEdited());
+        c.addView(workdayOnlyBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        dayFilterHintView = tv("", 12f, COLOR_SUB, false);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(hlp, 0, 0, 0, 6);
+        dayFilterHintView.setLayoutParams(hlp);
+        c.addView(dayFilterHintView);
+
+        Button importHolidayBtn = smallBtn("导入更新年份节假日 JSON（如 2028 年官方放假表）", v -> importHolidayJsonFile());
+        importHolidayBtn.setTextSize(11.5f);
+        LinearLayout.LayoutParams ibp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(ibp, 0, 2, 0, 4);
+        c.addView(importHolidayBtn, ibp);
+
+        updateDayFilterUi();
+    }
+
+    private void onDayFilterEdited() {
+        persistDayFilter();
+        AlarmScheduler.schedule(this);
+        updateDayFilterUi();
+        rebuildSlotsList();
+        refreshStatusOnly();
+        if (switchEnabled.isChecked()) {
+            long next = Prefs.computeNextTrigger(this);
+            if (next > 0) {
+                toast("日期规则已生效，下次执行：" + Prefs.formatDateTime(next));
+            } else {
+                toast("日期规则已保存（当前未选择任何可执行的星期）");
+            }
+        }
+    }
+
+    private void persistDayFilter() {
+        if (workdayOnlyBox == null || weekCheckBoxes[0] == null) return;
+        boolean[] wd = new boolean[7];
+        for (int i = 0; i < 7; i++) wd[i] = weekCheckBoxes[i].isChecked();
+        Prefs.saveDayFilter(this, wd, workdayOnlyBox.isChecked());
+    }
+
+    private void updateDayFilterUi() {
+        if (workdayOnlyBox == null || weekCheckBoxes[0] == null) return;
+        boolean workday = workdayOnlyBox.isChecked();
+        for (int i = 0; i < 7; i++) {
+            if (weekCheckBoxes[i] != null) {
+                weekCheckBoxes[i].setEnabled(!workday);
+                weekCheckBoxes[i].setAlpha(workday ? 0.4f : 1.0f);
+            }
+        }
+        if (dayFilterHintView != null) {
+            if (workday) {
+                dayFilterHintView.setText("已开启工作日模式：所有官方工作日自动运行，跳过法定节假日和调休放假日，调休补班的周末也会执行。上方星期勾选暂不生效（已内置 2026～2027 年国务院放假表，离线判断）。");
+                dayFilterHintView.setTextColor(COLOR_SUB);
+            } else {
+                boolean any = false;
+                for (int i = 0; i < 7; i++) if (weekCheckBoxes[i] != null && weekCheckBoxes[i].isChecked()) any = true;
+                if (any) {
+                    dayFilterHintView.setText("当前按勾选的星期执行：" + Prefs.dayFilterSummary(this) + "，未勾选的星期不会触发。勾选立即生效。");
+                    dayFilterHintView.setTextColor(COLOR_SUB);
+                } else {
+                    dayFilterHintView.setText("⚠ 尚未勾选任何星期，且未开启工作日模式，定时任务不会触发！");
+                    dayFilterHintView.setTextColor(COLOR_RED);
+                }
+            }
+        }
+    }
+
+    private void importHolidayJsonFile() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, REQ_HOLIDAY_FILE);
+        } catch (Throwable t) {
+            toast("无法打开系统文件选择器：" + t.getMessage());
+        }
     }
 
     private void rebuildSlotsList() {
@@ -386,7 +509,7 @@ public class MainActivity extends Activity {
             });
             row.addView(timeBtn);
 
-            TextView perDay = tv("每天", 12, COLOR_SUB, false);
+            TextView perDay = tv(Prefs.dayFilterSummary(this), 11.5f, COLOR_SUB, false);
             LinearLayout.LayoutParams pdp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             margin(pdp, 10, 0, 0, 0);
@@ -750,6 +873,14 @@ public class MainActivity extends Activity {
         switchAutoHome.setChecked(Prefs.isAutoHomeTab(this));
         editPreSteps.setText(Prefs.getPreSteps(this));
         editPostSteps.setText(Prefs.getPostSteps(this));
+        if (workdayOnlyBox != null) {
+            boolean[] wd = Prefs.getWeekDays(this);
+            for (int i = 0; i < 7; i++) {
+                if (weekCheckBoxes[i] != null) weekCheckBoxes[i].setChecked(wd[i]);
+            }
+            workdayOnlyBox.setChecked(Prefs.isWorkdayOnly(this));
+            updateDayFilterUi();
+        }
         switchEnabled.setChecked(Prefs.isEnabled(this));
     }
 
@@ -776,6 +907,7 @@ public class MainActivity extends Activity {
                 .putString(Prefs.KEY_POST_STEPS, editPostSteps.getText().toString())
                 .apply();
         Prefs.saveScheduleSlots(this, slotList);
+        persistDayFilter();
     }
 
     private void runTestNow() {
@@ -829,6 +961,7 @@ public class MainActivity extends Activity {
         refreshStatusOnly();
         rebuildPermissions();
         if (logView != null) logView.setText(LogStore.get(this));
+        updateDayFilterUi();
     }
 
     private void refreshStatusOnly() {
@@ -840,7 +973,12 @@ public class MainActivity extends Activity {
                 boolean clockMode = Prefs.sp(this).getBoolean(Prefs.KEY_ALARM_CLOCK_MODE, false);
                 String extra = clockMode ? "（系统闹钟模式）" : "";
                 if (next > 0) {
-                    nextRunView.setText("下次执行：" + Prefs.formatDateTime(next) + "（共 " + activeCount + " 个时间点已启用）" + extra);
+                    String dayRule = Prefs.dayFilterSummary(this);
+                    String ruleTag = "每天".equals(dayRule) ? "" : "（" + dayRule + "）";
+                    nextRunView.setText("下次执行：" + Prefs.formatDateTime(next) + ruleTag
+                            + "（共 " + activeCount + " 个时间点已启用）" + extra);
+                } else if (!Prefs.hasAnyDayRuleSelected(this)) {
+                    nextRunView.setText("总开关已开，但未勾选任何星期且未开启工作日，定时不会触发");
                 } else {
                     nextRunView.setText("总开关已开，但下方没有启用的时间点（请打开时间点右侧开关）");
                 }
@@ -905,6 +1043,22 @@ public class MainActivity extends Activity {
                 new AlertDialog.Builder(this)
                         .setTitle("导入失败，原设置未被修改")
                         .setMessage(String.valueOf(t.getMessage()))
+                        .setPositiveButton("知道了", null)
+                        .show();
+            }
+        } else if (requestCode == REQ_HOLIDAY_FILE) {
+            try (InputStream is = getContentResolver().openInputStream(uri)) {
+                if (is == null) throw new IllegalStateException("无法读取所选文件");
+                String text = readStreamUtf8(is, 2 * 1024 * 1024);
+                int n = HolidayCalendar.importHolidayJson(this, text);
+                refreshAll();
+                rebuildSlotsList();
+                toast("成功导入 " + n + " 条节假日/调休记录，闹钟已重排");
+            } catch (Throwable t) {
+                new AlertDialog.Builder(this)
+                        .setTitle("节假日 JSON 导入失败，未修改原数据")
+                        .setMessage(String.valueOf(t.getMessage())
+                                + "\n\n提示：支持开源 holiday-cn 格式，即包含 days 数组（每项含 date、isOffDay、name）的 JSON 文件。")
                         .setPositiveButton("知道了", null)
                         .show();
             }

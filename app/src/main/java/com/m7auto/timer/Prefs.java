@@ -31,6 +31,9 @@ public final class Prefs {
     public static final String KEY_NEXT_TRIGGER = "next_trigger_at";
     public static final String KEY_ALARM_CLOCK_MODE = "alarm_clock_mode";
     public static final String KEY_SKIP_START_NOTICE = "skip_start_notice"; // 勾选「以后不再弹出此窗口」后存 true
+    public static final String KEY_WEEK_DAYS = "week_days";                 // 周一~周日 7 个开关，如 1,1,1,1,1,0,0
+    public static final String KEY_WORKDAY_ONLY = "workday_only";           // 工作日（自动跳过调休）
+    public static final String KEY_CUSTOM_HOLIDAYS = "custom_holidays";     // 用户追加导入的节假日数据
 
     public static class ScheduleSlot {
         public int hour;
@@ -177,13 +180,99 @@ public final class Prefs {
         return out;
     }
 
+    /** 周一~周日 7 天勾选状态，下标 0=周一 … 6=周日；默认全选（每天）。 */
+    public static boolean[] getWeekDays(Context c) {
+        boolean[] out = new boolean[7];
+        String raw = sp(c).getString(KEY_WEEK_DAYS, null);
+        if (raw == null) {
+            for (int i = 0; i < 7; i++) out[i] = true;
+            return out;
+        }
+        String[] parts = raw.split(",");
+        for (int i = 0; i < 7; i++) {
+            out[i] = i < parts.length && "1".equals(parts[i].trim());
+        }
+        return out;
+    }
+
+    public static void saveDayFilter(Context c, boolean[] days, boolean workdayOnly) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 7; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(days != null && days[i] ? '1' : '0');
+        }
+        sp(c).edit()
+                .putString(KEY_WEEK_DAYS, sb.toString())
+                .putBoolean(KEY_WORKDAY_ONLY, workdayOnly)
+                .apply();
+    }
+
+    public static boolean isWorkdayOnly(Context c) {
+        return sp(c).getBoolean(KEY_WORKDAY_ONLY, false);
+    }
+
+    /** 给定日期（只看年月日）是否符合当前设置的执行日规则。 */
+    public static boolean isDaySelected(Context c, Calendar dayCal) {
+        if (isWorkdayOnly(c)) {
+            return HolidayCalendar.isWorkday(c, dayCal);
+        }
+        boolean[] wd = getWeekDays(c);
+        int idx = (dayCal.get(Calendar.DAY_OF_WEEK) + 5) % 7; // Calendar.MONDAY(2)->0 … SUNDAY(1)->6
+        return wd[idx];
+    }
+
+    public static boolean hasAnyDayRuleSelected(Context c) {
+        if (isWorkdayOnly(c)) return true;
+        for (boolean b : getWeekDays(c)) if (b) return true;
+        return false;
+    }
+
+    /** 某个时间点按星期/工作日过滤后的下一次触发毫秒时间，找不到返回 0。 */
+    public static long nextTriggerForSlot(Context c, ScheduleSlot s) {
+        if (!hasAnyDayRuleSelected(c)) return 0L;
+        long now = System.currentTimeMillis();
+        Calendar next = Calendar.getInstance();
+        next.set(Calendar.HOUR_OF_DAY, s.hour);
+        next.set(Calendar.MINUTE, s.minute);
+        next.set(Calendar.SECOND, 0);
+        next.set(Calendar.MILLISECOND, 0);
+        // 最多向后找 62 天（覆盖春节/国庆最长连休以及普通星期循环）
+        for (int i = 0; i < 62; i++) {
+            if (next.getTimeInMillis() > now + 10_000L && isDaySelected(c, next)) {
+                return next.getTimeInMillis();
+            }
+            next.add(Calendar.DAY_OF_MONTH, 1);
+        }
+        return 0L;
+    }
+
+    /** 简短的执行日规则描述，如「每天」「工作日」「周一、三、五」。 */
+    public static String dayFilterSummary(Context c) {
+        if (isWorkdayOnly(c)) return "工作日";
+        boolean[] wd = getWeekDays(c);
+        String[] names = {"一", "二", "三", "四", "五", "六", "日"};
+        int cnt = 0;
+        StringBuilder sb = new StringBuilder("周");
+        for (int i = 0; i < 7; i++) {
+            if (wd[i]) {
+                if (cnt > 0) sb.append('、');
+                sb.append(names[i]);
+                cnt++;
+            }
+        }
+        if (cnt == 0) return "未选星期";
+        if (cnt == 7) return "每天";
+        return sb.toString();
+    }
+
     /** 所有已开启时间点中最早的一次触发时间；总开关关闭或无可用时间点返回 0。 */
     public static long computeNextTrigger(Context c) {
         if (!isEnabled(c)) return 0L;
         long best = 0L;
         for (ScheduleSlot s : getScheduleSlots(c)) {
             if (!s.enabled) continue;
-            long t = s.nextTriggerMillis();
+            long t = nextTriggerForSlot(c, s);
+            if (t <= 0L) continue;
             if (best == 0L || t < best) best = t;
         }
         return best;
@@ -191,6 +280,11 @@ public final class Prefs {
 
     public static String formatDateTime(long millis) {
         if (millis <= 0) return "--";
-        return new SimpleDateFormat("MM月dd日 HH:mm", Locale.getDefault()).format(new Date(millis));
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(millis);
+        String[] weekNames = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+        String w = weekNames[cal.get(Calendar.DAY_OF_WEEK) - 1];
+        return new SimpleDateFormat("MM月dd日", Locale.getDefault()).format(new Date(millis))
+                + " " + w + " " + new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(millis));
     }
 }

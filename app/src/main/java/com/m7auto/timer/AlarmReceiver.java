@@ -11,8 +11,18 @@ public class AlarmReceiver extends BroadcastReceiver {
         Notifier.ensureChannels(context);
 
         if (AlarmScheduler.ACTION_DAILY.equals(action)) {
-            // 先链式排好明天的闹钟，再执行今天的任务。
+            // 二次校验：确保今天确实是被选中的星期/工作日（防止改设置后旧闹钟残留触发）。
+            boolean todayOk = Prefs.hasAnyDayRuleSelected(context)
+                    && Prefs.isDaySelected(context, java.util.Calendar.getInstance());
+            // 先链式排好下一次闹钟，再执行今天的任务。
             long next = Prefs.isEnabled(context) ? AlarmScheduler.schedule(context) : 0L;
+            if (!todayOk) {
+                String why = Prefs.isWorkdayOnly(context)
+                        ? HolidayCalendar.describeDay(context, java.util.Calendar.getInstance())
+                        : "未勾选的星期（" + Prefs.dayFilterSummary(context) + "）";
+                LogStore.add(context, "今天属于「" + why + "」，按日期规则跳过本次执行。下次：" + Prefs.formatDateTime(next));
+                return;
+            }
             try {
                 Intent svc = new Intent(context, RunForegroundService.class)
                         .setAction(RunForegroundService.ACTION_RUN);
