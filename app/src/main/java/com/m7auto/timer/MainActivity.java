@@ -281,15 +281,26 @@ public class MainActivity extends Activity {
     }
 
     private void buildLockPasswordBanner(LinearLayout root) {
-        TextView warn = tv("⚠ 重要提醒：如果手机熄屏后开启定时，记得把手机的锁屏密码关闭！（密码/指纹锁屏会拦截自动拉起与点击）",
-                14, Color.parseColor("#D32F2F"), true);
-        warn.setBackground(strokeBg(Color.parseColor("#FFF0F0"), Color.parseColor("#F5A3A3"), 12));
-        warn.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(strokeBg(Color.parseColor("#FFF0F0"), Color.parseColor("#F5A3A3"), 12));
+        box.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        box.addView(tv("⚠ 重要提醒：如果手机熄屏后开启定时，记得把手机的锁屏密码关闭！（密码/指纹锁屏会拦截自动拉起与点击）",
+                14, Color.parseColor("#D32F2F"), true));
+        TextView tip = tv("💡 不想关密码？可在手机「设置 → 安全/锁屏密码 → 智能锁 / 可信地点」把手机常放的位置添加为可信地点，到该地点即可免密解锁，无需关闭锁屏密码。添加后请先用「立即验证 → 熄屏唤醒测试」确认能正常解锁；部分手机会弹出位置权限或安全确认弹窗，需先点允许/确认。",
+                12f, Color.parseColor("#B71C1C"), false);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(tp, 0, 6, 0, 0);
+        tip.setLayoutParams(tp);
+        box.addView(tip);
+
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         margin(lp, 0, 0, 0, 10);
-        warn.setLayoutParams(lp);
-        root.addView(warn);
+        box.setLayoutParams(lp);
+        root.addView(box);
     }
 
     private void buildHeader(LinearLayout root) {
