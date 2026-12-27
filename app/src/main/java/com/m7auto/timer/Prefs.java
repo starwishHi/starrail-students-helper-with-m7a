@@ -30,6 +30,7 @@ public final class Prefs {
     public static final String KEY_LAST_SUCCESS = "last_success_at";
     public static final String KEY_NEXT_TRIGGER = "next_trigger_at";
     public static final String KEY_ALARM_CLOCK_MODE = "alarm_clock_mode";
+    public static final String KEY_SKIP_START_NOTICE = "skip_start_notice"; // 勾选「以后不再弹出此窗口」后存 true
 
     public static class ScheduleSlot {
         public int hour;

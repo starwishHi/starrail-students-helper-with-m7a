@@ -3,6 +3,7 @@ package com.m7auto.timer;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.NotificationManager;
 import android.app.TimePickerDialog;
 import android.content.ClipData;
@@ -14,6 +15,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -27,7 +29,9 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -74,6 +78,7 @@ public class MainActivity extends Activity {
     private EditText editPostSteps;
     private LinearLayout permContainer;
     private TextView logView;
+    private Dialog noticeDialog;
 
     private final Handler refreshHandler = new Handler(Looper.getMainLooper());
     private final Runnable periodicRefresh = new Runnable() {
@@ -123,6 +128,11 @@ public class MainActivity extends Activity {
         setContentView(scroll);
         loadInputsFromPrefs();
         refreshAll();
+
+        // 打开软件时自动弹出全屏「用前先看」，除非用户已勾选「以后不再弹出此窗口」
+        if (!Prefs.sp(this).getBoolean(Prefs.KEY_SKIP_START_NOTICE, false)) {
+            showHelp();
+        }
     }
 
     @Override
@@ -726,7 +736,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildHelpEntry(LinearLayout root) {
-        Button helpBtn = makeBtn("使用说明与排错指南（第一次使用请读）", Color.WHITE, COLOR_PINK_DARK, v -> showHelp());
+        Button helpBtn = makeBtn("查看「用前先看」使用说明与排错指南", Color.WHITE, COLOR_PINK_DARK, v -> showHelp());
         helpBtn.setBackground(strokeBg(Color.WHITE, COLOR_PINK, 12));
         root.addView(helpBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1022,11 +1032,13 @@ public class MainActivity extends Activity {
     }
 
     private void showHelp() {
+        if (noticeDialog != null && noticeDialog.isShowing()) return;
+
         String msg =
                 "【基础使用步骤】\n" +
-                "1. 先手动打开「三月七小助手」，完成授权/登录，选好「首页任务」，确认底部大按钮显示「开始日常」或「开始每日实训」。\n" +
-                "2. 把「运行所需权限自检」里的红点项开启（无障碍、悬浮窗、电池优化白名单等），国产机还要允许自启动和「后台弹出界面」。\n" +
-                "3. 打开「启用定时总开关」，添加或修改时间点（右侧开关可单独控制每个点），再点「保存所有设置」。\n" +
+                "1. 先手动打开「三月七小助手」，完成授权/登录，选好「首页任务」，确认底部大按钮显示「开始日常」或「开始每日实训」。\n\n" +
+                "2. 把「运行所需权限自检」里的红点项开启（无障碍、悬浮窗、电池优化白名单等），国产机还要允许自启动和「后台弹出界面」。\n\n" +
+                "3. 打开「启用定时总开关」，添加或修改时间点（右侧开关可单独控制每个点），再点「保存所有设置」。\n\n" +
                 "4. 点「立即测试一次」验证完整流程（含自定义前后步骤）。\n\n" +
                 "【动作步骤指令速查】\n" +
                 "• 亮屏：点亮屏幕\n" +
@@ -1035,18 +1047,103 @@ public class MainActivity extends Activity {
                 "• 等待 秒数：如「等待 3」等待 3 秒\n" +
                 "• 打开应用 包名：打开指定包名应用（不写包名默认开小助手）\n" +
                 "• 点击文字 内容：仅后置步骤可用，自动重试 8 秒点击该文字控件\n" +
-                "• 关屏：仅后置步骤可用，锁屏关屏省电（需安卓 9+ 且无障碍已连接）\n\n" +
+                "• 关屏：仅后置步骤可用，锁屏关屏省电（需安卓 9+ 且无障碍已连接）";
+
+        String warnMsg =
                 "【重要提醒】\n" +
-                "• 网页版模式限制：小助手「网页版」运行中切后台或锁屏会暂停！所以网页版请勿用「回桌面 / 关屏」后续步骤，保持留空。关屏省电模板只适合 Shizuku/Root「后台虚拟屏」模式。\n" +
-                "• 锁屏密码：密码锁屏可能挡住点击，建议定时时段无密码滑动解锁。\n" +
-                "• 防误停：主按钮匹配绝不会点「停止」；后置「点击文字」是你自己写的指令，请只写「确认」「确定」这类安全词。\n" +
-                "• 导入规则：支持 JSON 文件和剪贴板两种方式。坏文件会先被拦截，不会覆盖你现有配置。\n" +
+                "• 网页版模式限制：小助手「网页版」运行中切后台或锁屏会暂停！所以网页版请勿用「回桌面 / 关屏」后续步骤，保持留空。关屏省电模板只适合 Shizuku/Root「后台虚拟屏」模式。\n\n" +
+                "• 锁屏密码：密码锁屏可能挡住点击，建议定时时段无密码滑动解锁。\n\n" +
+                "• 防误停：主按钮匹配绝不会点「停止」；后置「点击文字」是你自己写的指令，请只写「确认」「确定」这类安全词。\n\n" +
+                "• 导入规则：支持 JSON 文件和剪贴板两种方式。坏文件会先被拦截，不会覆盖你现有配置。\n\n" +
                 "• 本应用不联网、不收集任何信息。";
-        new AlertDialog.Builder(this)
-                .setTitle("使用说明与排错指南")
-                .setMessage(msg)
-                .setPositiveButton("我知道了", null)
-                .show();
+
+        final Dialog d = new Dialog(this);
+        noticeDialog = d;
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setBackgroundColor(COLOR_BG);
+        final int padL = dp(20), padT = dp(20), padR = dp(20), padB = dp(16);
+        container.setPadding(padL, padT, padR, padB);
+        container.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(padL, padT + insets.getSystemWindowInsetTop(),
+                    padR, padB + insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+
+        // 顶部标题区
+        container.addView(tv("用前先看", 24, COLOR_PINK_DARK, true));
+        TextView sub = tv("崩铁住校生救星 · 使用说明与排错指南（首次使用请仔细阅读）", 12.5f, COLOR_SUB, false);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(subLp, 0, 4, 0, 12);
+        sub.setLayoutParams(subLp);
+        container.addView(sub);
+
+        // 中部可滚动正文（占满剩余空间）
+        ScrollView sv = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setBackground(bg(Color.WHITE, 18));
+        body.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        TextView mainTv = tv(msg, 14, COLOR_TEXT, false);
+        mainTv.setTextIsSelectable(true);
+        mainTv.setLineSpacing(dp(3), 1.12f);
+        body.addView(mainTv);
+
+        TextView warnTv = tv(warnMsg, 13.5f, COLOR_PINK_DARK, false);
+        warnTv.setTextIsSelectable(true);
+        warnTv.setBackground(bg(COLOR_PINK_LIGHT, 12));
+        warnTv.setPadding(dp(12), dp(12), dp(12), dp(12));
+        warnTv.setLineSpacing(dp(2), 1.1f);
+        LinearLayout.LayoutParams warnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(warnLp, 0, 14, 0, 0);
+        warnTv.setLayoutParams(warnLp);
+        body.addView(warnTv);
+
+        sv.addView(body, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        margin(svLp, 0, 0, 0, 8);
+        sv.setLayoutParams(svLp);
+        container.addView(sv);
+
+        // 底部固定区：勾选框 + 关闭按钮（无需滚动即可勾选）
+        CheckBox cb = new CheckBox(this);
+        cb.setText("以后不再弹出此窗口");
+        cb.setTextSize(15);
+        cb.setTextColor(COLOR_TEXT);
+        cb.setChecked(Prefs.sp(this).getBoolean(Prefs.KEY_SKIP_START_NOTICE, false));
+        cb.setOnCheckedChangeListener((buttonView, isChecked) ->
+                Prefs.sp(MainActivity.this).edit()
+                        .putBoolean(Prefs.KEY_SKIP_START_NOTICE, isChecked)
+                        .apply());
+        container.addView(cb, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button okBtn = makeBtn("我知道了", COLOR_PINK, Color.WHITE, v -> d.dismiss());
+        okBtn.setTextSize(15.5f);
+        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(okLp, 0, 6, 0, 0);
+        okBtn.setLayoutParams(okLp);
+        container.addView(okBtn);
+
+        d.setContentView(container);
+        d.setCancelable(true);
+        d.setCanceledOnTouchOutside(false);
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(COLOR_BG));
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        }
+        d.show();
+        if (d.getWindow() != null) {
+            d.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        }
     }
 
     private void toast(String msg) {
