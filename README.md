@@ -35,7 +35,7 @@
 
 ## 下载安装
 
-前往本仓库的 **[Releases](../../releases/latest)** 页面下载最新的 `崩铁住校生救星.apk` 安装即可。
+前往本仓库的 **[Releases](../../releases/latest)** 页面下载最新的 APK 安装即可（GitHub 附件名不支持中文，Release 下载名为 `BengtieRescue.apk`，下载后可自行改名为 `崩铁住校生救星.apk`；安装到手机后桌面显示名称均为「崩铁住校生救星」）。
 
 > 正式 Release 中的 APK 由维护者使用本地私钥签名（私钥不公开）。请认准 Releases 页面下载的 APK，以便后续版本直接覆盖更新而无需卸载。
 
