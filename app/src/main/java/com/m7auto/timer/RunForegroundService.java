@@ -130,8 +130,75 @@ public class RunForegroundService extends Service {
         if (screenOffTestMode) {
             runScreenOffTestSequence(preSteps);
         } else {
-            runPreStepsThenLaunch(preSteps);
+            ensureUnlockedThenRun(preSteps, "定时/手动启动");
         }
+    }
+
+    public static boolean isKeyguardLocked(Context ctx) {
+        try {
+            android.app.KeyguardManager km = (android.app.KeyguardManager) ctx.getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isKeyguardLocked();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 亮屏后若仍停在锁屏界面（无密码但需上滑），自动请求解锁并用无障碍上滑，确认解锁后再执行拉起流程。 */
+    private void ensureUnlockedThenRun(List<StepRunner.Step> preSteps, String tag) {
+        new Thread(() -> {
+            try {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null && !pm.isInteractive()) {
+                    LogStore.add(this, tag + "：屏幕处于熄灭状态，正在重新点亮…");
+                    wakeScreenOnce(this);
+                    acquireScreenLock(5 * 60 * 1000L);
+                    sleepCancelable(600L);
+                }
+
+                if (isKeyguardLocked(this)) {
+                    LogStore.add(this, tag + "：检测到仍在锁屏界面（可信地点免密码通常仍需上滑），正在自动解锁并进入桌面…");
+                    Notifier.updateRunning(this, "正在上滑解锁锁屏界面…");
+                }
+
+                for (int round = 1; round <= 6; round++) {
+                    if (finishedFlag.get() || runCancel.get()) return;
+                    if (!isKeyguardLocked(this)) break;
+
+                    // 1) 通过前台透明页请求系统解锁（无密码/可信地点下多数可直接解除）
+                    try {
+                        Intent ui = new Intent(this, TrampolineActivity.class);
+                        ui.putExtra("only_unlock", true);
+                        ui.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                        startActivity(ui);
+                    } catch (Throwable ignored) {}
+
+                    // 2) 同步模拟一次底部上滑手势（应对国产 ROM 忽略 requestDismissKeyguard 的情况）
+                    try { Thread.sleep(300L); } catch (InterruptedException ignored) {}
+                    if (!isKeyguardLocked(this)) break;
+                    AutoClickService svc = AutoClickService.instance;
+                    boolean swiped = false;
+                    if (svc != null) swiped = svc.swipeUpToUnlock();
+                    if (round == 1 || swiped) {
+                        LogStore.add(this, "解锁尝试 第" + round + "轮：已发送系统解锁请求" + (swiped ? "并模拟上滑手势" : "（无障碍未连接，暂未模拟上滑）"));
+                    }
+
+                    // 必须等满 1.2 秒再检查状态，绝不盲目连发上滑，避免解锁后多余手势在桌面划出应用抽屉
+                    if (!sleepCancelable(1200L)) return;
+                }
+
+                if (isKeyguardLocked(this)) {
+                    LogStore.add(this, "提醒：锁屏界面仍未完全解除（若设了锁屏密码或人脸/指纹确认页，请先关闭锁屏密码）；继续尝试拉起小助手。");
+                } else {
+                    LogStore.add(this, "已确认离开锁屏界面进入桌面，准备打开小助手…");
+                    sleepCancelable(500L); // 留出桌面过渡动画时间
+                }
+            } catch (Throwable t) {
+                LogStore.add(this, "自动解锁过程异常：" + t.getMessage());
+            }
+            handler.post(() -> {
+                if (!finishedFlag.get() && !runCancel.get()) runPreStepsThenLaunch(preSteps);
+            });
+        }, "m7-unlock-check").start();
     }
 
     private void acquireScreenLock(long needMs) {
@@ -197,23 +264,17 @@ public class RunForegroundService extends Service {
             if (!sleepCancelable(3000L)) return;
 
             LogStore.add(this, "熄屏测试：3 秒等待结束，正在点亮手机屏幕…");
-            handler.post(() -> {
-                if (finishedFlag.get() || runCancel.get()) return;
-                try {
-                    wakeScreenOnce(this);
-                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                    long ms = 5 * 60 * 1000L;
-                    if (pm != null) acquireScreenLock(ms);
-                    LogStore.add(this, "亮屏指令已发出，开始打开小助手并执行自动点击…");
-                    Notifier.updateRunning(this, "已自动亮屏，正在打开小助手…");
-                } catch (Throwable t) {
-                    LogStore.add(this, "亮屏唤醒异常：" + t.getMessage());
-                }
-                // 给屏幕亮度恢复与系统解锁界面收起留出 1.2 秒缓冲
-                handler.postDelayed(() -> {
-                    if (!finishedFlag.get() && !runCancel.get()) runPreStepsThenLaunch(preSteps);
-                }, 1200L);
-            });
+            try {
+                wakeScreenOnce(this);
+                acquireScreenLock(5 * 60 * 1000L);
+                LogStore.add(this, "亮屏指令已发出，开始检查锁屏并准备打开小助手…");
+                Notifier.updateRunning(this, "已自动亮屏，正在解锁屏幕…");
+            } catch (Throwable t) {
+                LogStore.add(this, "亮屏唤醒异常：" + t.getMessage());
+            }
+            sleepCancelable(400L);
+            // 先在工作线程完成锁屏检测与自动上滑解锁，再进入拉起小助手流程
+            ensureUnlockedThenRun(preSteps, "熄屏唤醒");
         }, "m7-screen-off-test").start();
     }
 
@@ -234,7 +295,17 @@ public class RunForegroundService extends Service {
     private void startLaunchPhase() {
         if (finishedFlag.get()) return;
         runStartElapsed = SystemClock.elapsedRealtime();
-        boolean ok = launchTargetDirect(this, targetPkg);
+        // 优先通过前台透明中转 Activity 拉起目标：绕过安卓 10+ 后台服务 startActivity 限制，且可显示在锁屏之上
+        boolean ok = false;
+        try {
+            Intent ti = new Intent(this, TrampolineActivity.class);
+            ti.putExtra("target_package", targetPkg);
+            ti.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            startActivity(ti);
+            ok = true;
+        } catch (Throwable t) {
+            ok = launchTargetDirect(this, targetPkg);
+        }
         if (!ok) {
             finishRun(false, "未找到目标应用「" + targetPkg + "」。请先安装三月七小助手，或在界面中检查包名设置。");
             return;

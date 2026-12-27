@@ -161,6 +161,29 @@ public class AutoClickService extends AccessibilityService {
         return !roots.isEmpty();
     }
 
+    /** 在锁屏界面（无密码，仅需上滑）模拟手指从屏幕下方往上滑进入桌面。 */
+    public boolean swipeUpToUnlock() {
+        try {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            float w = dm.widthPixels > 0 ? dm.widthPixels : 1080f;
+            float h = dm.heightPixels > 0 ? dm.heightPixels : 2400f;
+            // 起点放在屏幕高度 80% 处，避开最底部全面屏手势条（92%~100% 易触发回桌面手势）
+            float x = w * 0.5f;
+            float startY = h * 0.80f;
+            float endY = h * 0.24f;
+            Path path = new Path();
+            path.moveTo(x, startY);
+            path.lineTo(x, startY - (startY - endY) * 0.5f);
+            path.lineTo(x, endY);
+            GestureDescription gd = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0L, 420L))
+                    .build();
+            return dispatchGesture(gd, null, null);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public synchronized boolean startClickTask(String pkg, List<String> kws, int timeoutSec,
                                                 boolean autoHome, boolean ignoreCooldown,
                                                 ClickCallback cb) {
