@@ -40,5 +40,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: M7AutoTimer-debug-ci-signed
-          path: dist/M7AutoTimer-v1.0.apk
+          path: dist/崩铁住校生救星.apk
           if-no-files-found: error

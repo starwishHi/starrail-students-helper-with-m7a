@@ -156,7 +156,7 @@ def main():
     aligned_apk = BUILD / "aligned.apk"
     run([zipalign, "-f", "-p", "4", unsigned_in, aligned_apk], "zipalign 对齐")
 
-    out_apk = DIST / "M7AutoTimer-v1.0.apk"
+    out_apk = DIST / "崩铁住校生救星.apk"
     if out_apk.exists():
         out_apk.unlink()
     run([

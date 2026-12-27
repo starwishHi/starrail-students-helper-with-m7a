@@ -215,7 +215,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         margin(tp, 12, 0, 0, 0);
         titleBox.setLayoutParams(tp);
-        titleBox.addView(tv("三月七定时助手", 22, COLOR_TEXT, true));
+        titleBox.addView(tv("崩铁住校生救星", 22, COLOR_TEXT, true));
         titleBox.addView(tv("每天定点唤醒小助手 · 自动点击开始按钮", 12.5f, COLOR_SUB, false));
         row.addView(titleBox);
         root.addView(row, new LinearLayout.LayoutParams(
@@ -590,7 +590,7 @@ public class MainActivity extends Activity {
         if (!AutoClickService.isServiceEnabled(this)) {
             new AlertDialog.Builder(this)
                     .setTitle("尚未开启无障碍服务")
-                    .setMessage("没有无障碍服务就只能打开小助手、无法自动点击按钮。\n\n建议先点「去开启」，在列表中找到「三月七定时点击服务」并打开。是否仍然先测试打开应用？")
+                    .setMessage("没有无障碍服务就只能打开小助手、无法自动点击按钮。\n\n建议先点「去开启」，在列表中找到「崩铁住校生救星自动点击」并打开。是否仍然先测试打开应用？")
                     .setPositiveButton("仍然测试", (d, w) -> startRunServiceNow())
                     .setNegativeButton("去开启无障碍", (d, w) -> {
                         try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }

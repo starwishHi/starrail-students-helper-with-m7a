@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">三月七定时助手</string>
-    <string name="accessibility_label">三月七定时点击服务</string>
+    <string name="app_name">崩铁住校生救星</string>
+    <string name="accessibility_label">崩铁住校生救星自动点击</string>
     <string name="accessibility_desc">用于在每天设定的时间打开三月七小助手，并自动点击首页的「开始日常 / 开始每日实训」按钮。仅在执行定时任务时读取目标应用界面文字，不会收集或上传任何信息。</string>
 </resources>

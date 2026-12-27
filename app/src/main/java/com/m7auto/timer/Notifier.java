@@ -43,7 +43,7 @@ public final class Notifier {
         ensureChannels(c);
         return new Notification.Builder(c, CH_RUNNING)
                 .setSmallIcon(R.drawable.ic_stat_clock)
-                .setContentTitle("三月七定时助手")
+                .setContentTitle("崩铁住校生救星")
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setContentIntent(mainPi(c))

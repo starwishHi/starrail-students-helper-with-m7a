@@ -162,10 +162,10 @@ public class RunForegroundService extends Service {
                         );
                         if (started) clickStarted = true;
                     } else if (!AutoClickService.isServiceEnabled(RunForegroundService.this) && elapsed > 6000L) {
-                        finishRun(false, "已尝试打开小助手，但无障碍服务未开启，无法自动点击按钮。请在「三月七定时助手」中开启无障碍权限。");
+                        finishRun(false, "已尝试打开小助手，但无障碍服务未开启，无法自动点击按钮。请在「崩铁住校生救星」中开启无障碍权限。");
                         return;
                     } else if (elapsed > 16_000L) {
-                        finishRun(false, "无障碍服务已授权但未连接上系统，请进入系统无障碍设置，将「三月七定时点击服务」关闭后再重新开启。");
+                        finishRun(false, "无障碍服务已授权但未连接上系统，请进入系统无障碍设置，将「崩铁住校生救星自动点击」关闭后再重新开启。");
                         return;
                     }
                 }

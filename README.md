@@ -1,6 +1,6 @@
-# 三月七定时助手（M7AutoTimer）
+# 崩铁住校生救星（M7AutoTimer）
 
-一款轻量、零第三方依赖、完全离线的安卓自动化小工具：每天在你设定的时间，自动唤醒手机屏幕、打开「三月七小助手」（包名 `top.m7a`），并通过安卓**无障碍服务**自动点击首页的「开始日常 / 开始每日实训」按钮。
+「崩铁住校生救星」是一款轻量、零第三方依赖、完全离线的安卓自动化小工具：每天在你设定的时间，自动唤醒手机屏幕、打开「三月七小助手」（包名 `top.m7a`），并通过安卓**无障碍服务**自动点击首页的「开始日常 / 开始每日实训」按钮。
 
 > A tiny, offline Android app that opens March7th Assistant (`top.m7a`) on a daily schedule and taps its start button via AccessibilityService.
 
@@ -35,7 +35,7 @@
 
 ## 下载安装
 
-前往本仓库的 **[Releases](../../releases/latest)** 页面下载最新的 `M7AutoTimer-v1.0.apk` 安装即可。
+前往本仓库的 **[Releases](../../releases/latest)** 页面下载最新的 `崩铁住校生救星.apk` 安装即可。
 
 > 正式 Release 中的 APK 由维护者使用本地私钥签名（私钥不公开）。请认准 Releases 页面下载的 APK，以便后续版本直接覆盖更新而无需卸载。
 
@@ -50,7 +50,7 @@
 
 ### 2. 开启本应用权限
 在本应用首页「运行所需权限自检」卡片中逐项开启：
-- **无障碍自动点击服务**：在系统无障碍列表中找到「三月七定时点击服务」并开启。
+- **无障碍自动点击服务**：在系统无障碍列表中找到「崩铁住校生救星自动点击」并开启。
 - **精确闹钟**（可选但推荐）：Android 12+ 允许精确闹钟。
 - **悬浮窗权限**：防止安卓后台 Activity 启动限制（BAL）拦截小助手弹出。
 - **通知权限**与**全屏通知权限**（Android 14+）：用于执行结果推送和息屏兜底拉起。
@@ -96,7 +96,7 @@
 ```bash
 python build_apk.py
 ```
-- 脚本直接调用 `aapt2`、`javac`、`d8`、`zipalign`、`apksigner` 编译签名，输出到 `dist/M7AutoTimer-v1.0.apk`。
+- 脚本直接调用 `aapt2`、`javac`、`d8`、`zipalign`、`apksigner` 编译签名，输出到 `dist/崩铁住校生救星.apk`。
 - 首次运行会在 `keystore/` 下自动生成随机密码的自签名密钥库和 `keystore.properties`（已被 `.gitignore` 忽略，**不会上传到 GitHub**）。
 - 若修改了版本号，请同步调整 `build_apk.py` 中的 `--version-code` / `--version-name` 和输出文件名。
 
