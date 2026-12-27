@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class RunForegroundService extends Service {
     public static final String ACTION_RUN = "com.m7auto.timer.action.RUN";
     public static final String EXTRA_MANUAL = "manual";
+    public static final String EXTRA_SCREEN_OFF_TEST = "screen_off_test";
 
     private static volatile boolean running = false;
     public static boolean isRunning() { return running; }
@@ -43,6 +44,7 @@ public class RunForegroundService extends Service {
     private boolean clickStarted = false;
     private int relaunchCount = 0;
     private boolean manualRunValue = false;
+    private boolean screenOffTestMode = false;
     private List<StepRunner.Step> postSteps = new ArrayList<>();
     private String mainSuccessMessage = "";
     private Runnable clickTimeoutRunnable;
@@ -69,7 +71,9 @@ public class RunForegroundService extends Service {
         running = true;
         finishedFlag.set(false);
         runCancel.set(false);
+        if (handler != null) handler.removeCallbacksAndMessages(null);
         boolean manual = intent.getBooleanExtra(EXTRA_MANUAL, false);
+        screenOffTestMode = intent.getBooleanExtra(EXTRA_SCREEN_OFF_TEST, false);
 
         try {
             if (Build.VERSION.SDK_INT >= 34) {
@@ -113,19 +117,46 @@ public class RunForegroundService extends Service {
 
                 partialLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "m7auto:run_cpu");
                 partialLock.acquire(needMs);
-                screenLock = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK
-                        | PowerManager.ACQUIRE_CAUSES_WAKEUP
-                        | PowerManager.ON_AFTER_RELEASE, "m7auto:screen_on");
-                screenLock.acquire(Math.min(needMs, 5 * 60 * 1000L));
+                if (!screenOffTestMode) acquireScreenLock(needMs);
             }
         } catch (Throwable ignored) {}
 
         showTinyOverlay();
         Notifier.postWakeupFsi(this);
         LogStore.add(this, (manual ? "手动测试开始" : "定时任务触发") + "，目标包名 " + targetPkg
+                + (screenOffTestMode ? "（熄屏唤醒专项测试）" : "")
                 + (preSteps.isEmpty() ? "" : "（含 " + preSteps.size() + " 个前置步骤）"));
 
-        if (!preSteps.isEmpty()) {
+        if (screenOffTestMode) {
+            runScreenOffTestSequence(preSteps);
+        } else {
+            runPreStepsThenLaunch(preSteps);
+        }
+    }
+
+    private void acquireScreenLock(long needMs) {
+        try {
+            if (screenLock != null && screenLock.isHeld()) screenLock.release();
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                screenLock = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                        | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                        | PowerManager.ON_AFTER_RELEASE, "m7auto:screen_on");
+                screenLock.acquire(Math.min(needMs, 5 * 60 * 1000L));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void releaseScreenLockOnly() {
+        try {
+            if (screenLock != null && screenLock.isHeld()) screenLock.release();
+        } catch (Throwable ignored) {}
+        screenLock = null;
+    }
+
+    private void runPreStepsThenLaunch(List<StepRunner.Step> preSteps) {
+        if (finishedFlag.get() || runCancel.get()) return;
+        if (preSteps != null && !preSteps.isEmpty()) {
             Notifier.updateRunning(this, "正在执行启动前动作步骤…");
             new Thread(() -> {
                 StepRunner.runSteps(this, preSteps, targetPkg, runCancel,
@@ -139,6 +170,65 @@ public class RunForegroundService extends Service {
         } else {
             startLaunchPhase();
         }
+    }
+
+    /** 专项测试：先释放亮屏锁并系统关屏 -> 保持 3 秒 -> 再点亮屏幕 -> 继续正常拉起小助手流程。 */
+    private void runScreenOffTestSequence(List<StepRunner.Step> preSteps) {
+        new Thread(() -> {
+            if (!sleepCancelable(800L)) return; // 留出时间让界面提示显示出来
+            LogStore.add(this, "熄屏测试：正在关闭手机屏幕（释放亮屏唤醒锁并发送系统关屏指令）…");
+            handler.post(() -> { if (!finishedFlag.get()) Notifier.updateRunning(this, "熄屏测试：正在关闭屏幕…"); });
+            releaseScreenLockOnly();
+            try { Thread.sleep(250L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+
+            boolean lockSent = false;
+            try {
+                AutoClickService svc = AutoClickService.instance;
+                if (svc != null && Build.VERSION.SDK_INT >= 28) {
+                    lockSent = svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN);
+                }
+            } catch (Throwable t) {
+                LogStore.add(this, "发送关屏指令异常：" + t.getMessage());
+            }
+            LogStore.add(this, lockSent
+                    ? "已发出关屏指令，现在保持熄屏状态，等待 3 秒后自动点亮屏幕…"
+                    : "关屏指令未生效（请确认无障碍已连接），仍将在 3 秒后测试自动亮屏");
+
+            if (!sleepCancelable(3000L)) return;
+
+            LogStore.add(this, "熄屏测试：3 秒等待结束，正在点亮手机屏幕…");
+            handler.post(() -> {
+                if (finishedFlag.get() || runCancel.get()) return;
+                try {
+                    wakeScreenOnce(this);
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    long ms = 5 * 60 * 1000L;
+                    if (pm != null) acquireScreenLock(ms);
+                    LogStore.add(this, "亮屏指令已发出，开始打开小助手并执行自动点击…");
+                    Notifier.updateRunning(this, "已自动亮屏，正在打开小助手…");
+                } catch (Throwable t) {
+                    LogStore.add(this, "亮屏唤醒异常：" + t.getMessage());
+                }
+                // 给屏幕亮度恢复与系统解锁界面收起留出 1.2 秒缓冲
+                handler.postDelayed(() -> {
+                    if (!finishedFlag.get() && !runCancel.get()) runPreStepsThenLaunch(preSteps);
+                }, 1200L);
+            });
+        }, "m7-screen-off-test").start();
+    }
+
+    private boolean sleepCancelable(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end) {
+            if (finishedFlag.get() || runCancel.get()) return false;
+            try {
+                Thread.sleep(Math.min(150L, Math.max(20L, end - System.currentTimeMillis())));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return !finishedFlag.get() && !runCancel.get();
     }
 
     private void startLaunchPhase() {
@@ -199,11 +289,13 @@ public class RunForegroundService extends Service {
                         finishRun(false, "已尝试打开小助手，但无障碍服务未开启，无法自动点击按钮。请在「崩铁住校生救星」中开启无障碍权限。");
                         return;
                     } else if (elapsed > 16_000L) {
-                        finishRun(false, "无障碍服务已授权但未连接上系统，请进入系统无障碍设置，将「崩铁住校生救星自动点击」关闭后再重新开启。");
+                        finishRun(false, "无障碍服务已授权但未连接上系统（安卓 13+ 可能被「受限设置」拦截）。请在权限自检点「处理」，关闭重开无障碍开关，并在应用详情右上角菜单选择「允许受限设置」。");
                         return;
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                LogStore.add(RunForegroundService.this, "调度循环异常：" + t.getClass().getSimpleName() + " " + t.getMessage());
+            }
 
             if (!finishedFlag.get()) handler.postDelayed(this, 1000L);
         }
@@ -260,18 +352,10 @@ public class RunForegroundService extends Service {
                             if (!finishedFlag.get()) Notifier.updateRunning(this, text);
                         }));
                 handler.post(() -> {
-                    if (finishedFlag.compareAndSet(false, true)) {
-                        // 已执行完全部后置步骤，正常收尾
-                        runCancel.set(true);
+                    if (!finishedFlag.get()) {
                         LogStore.add(this, "成功：全部后续动作步骤已执行完毕");
-                        Notifier.cancelWakeupFsi(this);
-                        Notifier.postResult(this, true, mainSuccessMessage + "\n后续动作步骤已执行完毕。");
-                        removeTinyOverlay();
-                        releaseLocks();
-                        running = false;
-                        try { stopForeground(true); } catch (Throwable ignored) {}
-                        stopSelf();
                     }
+                    finishRun(true, mainSuccessMessage + "\n后续动作步骤已执行完毕。");
                 });
             }, "m7-post-steps").start();
         } else {
@@ -281,17 +365,23 @@ public class RunForegroundService extends Service {
 
     private void finishRun(boolean success, String message) {
         if (!finishedFlag.compareAndSet(false, true)) return;
-        runCancel.set(true);
-        handler.removeCallbacksAndMessages(null);
-        if (success) Prefs.setLastSuccess(this, System.currentTimeMillis());
-        LogStore.add(this, (success ? "成功：" : "未完成：") + message);
-        Notifier.cancelWakeupFsi(this);
-        Notifier.postResult(this, success, message);
-        removeTinyOverlay();
-        releaseLocks();
-        running = false;
-        try { stopForeground(true); } catch (Throwable ignored) {}
-        stopSelf();
+        try {
+            runCancel.set(true);
+            if (handler != null) handler.removeCallbacksAndMessages(null);
+            if (success) Prefs.setLastSuccess(this, System.currentTimeMillis());
+            LogStore.add(this, (success ? "成功：" : "未完成：") + message);
+            Notifier.cancelWakeupFsi(this);
+            Notifier.postResult(this, success, message);
+        } catch (Throwable t) {
+            try { LogStore.add(this, "结果收尾时出现异常：" + t.getMessage()); } catch (Throwable ignored) {}
+        } finally {
+            // 无论日志/通知是否异常，都必须释放锁并停止前台服务，绝不残留卡死
+            try { removeTinyOverlay(); } catch (Throwable ignored) {}
+            try { releaseLocks(); } catch (Throwable ignored) {}
+            running = false;
+            try { stopForeground(true); } catch (Throwable ignored) {}
+            try { stopSelf(); } catch (Throwable ignored) {}
+        }
     }
 
     private void showTinyOverlay() {

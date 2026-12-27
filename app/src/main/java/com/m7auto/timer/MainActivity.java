@@ -47,6 +47,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -125,6 +126,7 @@ public class MainActivity extends Activity {
             return insets;
         });
 
+        buildLockPasswordBanner(root);
         buildHeader(root);
         buildTimerCard(root);
         buildTargetCard(root);
@@ -274,6 +276,18 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         margin(lp, isFirst ? 0 : 4, 0, isFirst ? 4 : 0, 0);
         row.addView(b, lp);
+    }
+
+    private void buildLockPasswordBanner(LinearLayout root) {
+        TextView warn = tv("⚠ 重要提醒：如果手机熄屏后开启定时，记得把手机的锁屏密码关闭！（密码/指纹锁屏会拦截自动拉起与点击）",
+                14, Color.parseColor("#D32F2F"), true);
+        warn.setBackground(strokeBg(Color.parseColor("#FFF0F0"), Color.parseColor("#F5A3A3"), 12));
+        warn.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(lp, 0, 0, 0, 10);
+        warn.setLayoutParams(lp);
+        root.addView(warn);
     }
 
     private void buildHeader(LinearLayout root) {
@@ -782,7 +796,7 @@ public class MainActivity extends Activity {
         c.addView(permContainer);
 
         Button oemBtn = makeBtn("打开自启动 / 后台运行设置（国产机必看）", COLOR_PINK_LIGHT, COLOR_PINK_DARK,
-                v -> openOemBackgroundSettings());
+                v -> showOemGuideDialog());
         LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         margin(op, 0, 10, 0, 0);
@@ -793,10 +807,18 @@ public class MainActivity extends Activity {
         if (permContainer == null) return;
         permContainer.removeAllViews();
 
-        addPermRow("无障碍自动点击服务", "核心：用于识别点击按钮、执行回桌面/关屏动作",
-                AutoClickService.isServiceEnabled(this), "去开启", v -> {
-                    try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
-                    catch (Throwable t) { toast("请手动到系统设置搜索「无障碍」"); }
+        boolean a11yEnabled = AutoClickService.isServiceEnabled(this);
+        boolean a11yConnected = AutoClickService.instance != null;
+        String a11yDesc = (a11yEnabled && a11yConnected) ? "已连接系统，可自动点击与执行动作"
+                : (a11yEnabled ? "已授权但服务未连接系统（可能被「受限设置」拦截），点右侧处理" : "核心：用于识别点击按钮、执行关屏/回桌面动作");
+        addPermRow("无障碍自动点击服务", a11yDesc, a11yEnabled && a11yConnected,
+                a11yEnabled && !a11yConnected ? "处理" : "去开启", v -> {
+                    if (a11yEnabled && !a11yConnected) {
+                        showAccessibilityNotConnectedDialog();
+                    } else {
+                        try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
+                        catch (Throwable t) { toast("请手动到系统设置搜索「无障碍」"); }
+                    }
                 });
 
         boolean exactOk = Prefs.canExactAlarm(this);
@@ -916,6 +938,21 @@ public class MainActivity extends Activity {
         c.addView(testBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        Button screenOffTestBtn = makeBtn("熄屏唤醒测试（先关屏，等 3 秒自动亮屏再执行）",
+                COLOR_PINK_LIGHT, COLOR_PINK_DARK, v -> runScreenOffTestNow());
+        LinearLayout.LayoutParams sotp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(sotp, 0, 10, 0, 0);
+        c.addView(screenOffTestBtn, sotp);
+
+        TextView screenOffHint = tv("专门测试熄屏状态下的亮屏功能：先把手机屏幕关掉，保持 3 秒，再自动点亮屏幕并打开小助手。需开启无障碍服务；请确认已关闭锁屏密码。",
+                11.5f, COLOR_SUB, false);
+        LinearLayout.LayoutParams sohp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(sohp, 0, 6, 0, 2);
+        screenOffHint.setLayoutParams(sohp);
+        c.addView(screenOffHint);
+
         Button manualOpenBtn = makeBtn("仅打开三月七小助手（检查首页按钮文字）", Color.parseColor("#F5F0F3"), COLOR_TEXT,
                 v -> {
                     saveSettings(switchEnabled.isChecked());
@@ -1033,13 +1070,54 @@ public class MainActivity extends Activity {
         startRunServiceNow();
     }
 
+    private void runScreenOffTestNow() {
+        saveSettings(switchEnabled.isChecked());
+        String pkg = Prefs.getTargetPackage(this);
+        if (!RunForegroundService.isTargetInstalled(this, pkg)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("未检测到三月七小助手")
+                    .setMessage("包名「" + pkg + "」在当前手机上没有安装或不可启动。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        if (RunForegroundService.isRunning()) {
+            toast("上一次执行还在进行中，请稍候再试");
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 28 || AutoClickService.instance == null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("无法执行关屏测试（无障碍未连接）")
+                    .setMessage(Build.VERSION.SDK_INT < 28
+                            ? "自动关屏需要 Android 9.0（API 28）及以上系统。"
+                            : "熄屏测试需要先通过无障碍服务发送「关屏」指令，而当前无障碍服务尚未连接到系统。\n\n请先在权限自检里开启无障碍；若显示「已开启但未连接」，点「处理」按指引开启受限设置后重试。")
+                    .setPositiveButton("去无障碍设置", (d, w) -> {
+                        try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
+                        catch (Throwable ignored) {}
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        startRunServiceNow(true);
+    }
+
     private void startRunServiceNow() {
+        startRunServiceNow(false);
+    }
+
+    private void startRunServiceNow(boolean screenOffTest) {
         try {
             Intent svc = new Intent(this, RunForegroundService.class)
                     .setAction(RunForegroundService.ACTION_RUN)
-                    .putExtra(RunForegroundService.EXTRA_MANUAL, true);
+                    .putExtra(RunForegroundService.EXTRA_MANUAL, true)
+                    .putExtra(RunForegroundService.EXTRA_SCREEN_OFF_TEST, screenOffTest);
             startForegroundService(svc);
-            toast("已开始测试！请观察屏幕与通知，日志会逐步记录每一步动作");
+            if (screenOffTest) {
+                toast("已开始熄屏唤醒测试：屏幕即将关闭，3 秒后自动点亮！");
+            } else {
+                toast("已开始测试！请观察屏幕与通知，日志会逐步记录每一步动作");
+            }
             refreshHandler.postDelayed(this::refreshStatusOnly, 3000L);
         } catch (Throwable t) {
             toast("启动失败：" + t.getMessage());
@@ -1246,37 +1324,169 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void openOemBackgroundSettings() {
-        String[][] candidates = {
-                {"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"},
-                {"com.miui.securitycenter", "com.miui.appmanager.ApplicationsDetailsActivity"},
-                {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
-                {"com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"},
-                {"com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"},
-                {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
-                {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"},
-                {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
-                {"com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"},
-                {"com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
-                {"com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"},
-        };
-        for (String[] c : candidates) {
+    private String[] detectBrandInfo() {
+        String s = (Build.BRAND + " " + Build.MANUFACTURER).toLowerCase(Locale.ROOT);
+        if (s.contains("xiaomi") || s.contains("redmi") || s.contains("poco")) {
+            return new String[]{"xiaomi", "小米 / Redmi"};
+        }
+        if (s.contains("oppo") || s.contains("oneplus") || s.contains("realme") || s.contains("oplus")) {
+            return new String[]{"oppo", "OPPO / 一加 / 真我"};
+        }
+        if (s.contains("vivo") || s.contains("iqoo")) {
+            return new String[]{"vivo", "vivo / iQOO"};
+        }
+        if (s.contains("huawei") || s.contains("honor")) {
+            return new String[]{"huawei", s.contains("honor") ? "荣耀 (HONOR)" : "华为 (HUAWEI)"};
+        }
+        if (s.contains("samsung")) {
+            return new String[]{"samsung", "三星 (Samsung)"};
+        }
+        if (s.contains("meizu")) {
+            return new String[]{"meizu", "魅族 (MEIZU)"};
+        }
+        return new String[]{"other", Build.MANUFACTURER + "（通用安卓）"};
+    }
+
+    private void showOemGuideDialog() {
+        String[] info = detectBrandInfo();
+        String key = info[0];
+        String label = info[1];
+        String body;
+        switch (key) {
+            case "xiaomi":
+                body = "1. 开启「自启动」权限。\n" +
+                        "2. 省电策略设为「无限制」（省电与电池 / 应用智能省电中把本应用设为无限制）。\n" +
+                        "3. 进入「应用详情 → 权限管理 → 其他权限」，把「后台弹出界面」设为「允许」（最关键，不开这项息屏后可能弹不出小助手！）。\n" +
+                        "4. 建议在最近任务里长按本应用卡片点击小锁加锁，防止一键清理杀掉后台。";
+                break;
+            case "oppo":
+                body = "1. 开启「自启动」权限与「关联启动」。\n" +
+                        "2. 电池耗电管理：本应用设为「允许后台活动 / 允许后台运行」，不要开启「智能省电限制」。\n" +
+                        "3. 权限管理中允许「后台弹出界面 / 悬浮窗」，避免系统拦截小助手弹出。\n" +
+                        "4. 若手机夜间频繁杀后台，可在电池设置中关闭「睡眠待机优化」。";
+                break;
+            case "vivo":
+                body = "1. 开启「自启动」权限。\n" +
+                        "2. 电池 → 后台耗电管理（后台高耗电）：把本应用设为「允许后台高耗电 / 允许后台运行」。\n" +
+                        "3. 权限设置中允许「后台弹出界面」权限（系统拦截弹窗时请选择始终允许）。\n" +
+                        "4. 最近任务界面下拉本应用卡片加锁，避免被后台清理。";
+                break;
+            case "huawei":
+                body = "1. 在「应用启动管理」中找到本应用，关闭「自动管理」，切换为「手动管理」。\n" +
+                        "2. 手动管理下把三项全部勾选开启：「允许自启动」「允许关联启动」「允许后台活动」。\n" +
+                        "3. 电池设置中允许本应用「后台高耗电」或设为「不受限制」，防止熄屏休眠断网。";
+                break;
+            case "samsung":
+                body = "1. 电池 → 后台使用限制：将本应用加入「从不自动休眠的应用」。\n" +
+                        "2. 电池用量模式设为「不受限制」。\n" +
+                        "3. 智能管理器 → 自动运行应用程序中，允许本应用自启动。";
+                break;
+            case "meizu":
+                body = "1. 开启「自启动」权限。\n" +
+                        "2. 后台省电策略选择「无限制」或「允许后台运行」。\n" +
+                        "3. 权限管理中允许「后台弹出界面」权限。";
+                break;
+            default:
+                body = "请为本应用开启以下权限（通常在系统「设置 → 应用 → 崩铁住校生救星」中）：\n" +
+                        "1. 自启动权限：允许应用开机自启动与被闹钟唤醒。\n" +
+                        "2. 电池优化：将本应用电池策略设为「无限制 / 不受限制」。\n" +
+                        "3. 后台弹出界面：允许从后台弹出其他应用的界面。\n" +
+                        "4. 在最近任务中加锁本应用卡片，避免被一键清理。";
+                break;
+        }
+        String msg = "当前识别到您的手机品牌为：【" + label + "】\n\n" +
+                "为什么必须设置：国产安卓系统会严格限制应用自启动、后台运行和后台弹出界面。不设置好，手机熄屏后可能出现闹钟不触发、小助手被系统拦截打不开、点完被立刻清理等情况。\n\n" +
+                "【针对您手机需要开启的项目】\n" + body + "\n\n" +
+                "点击下方「我知道了」会自动跳转到您该品牌手机对应的自启动/后台设置页面。";
+
+        new AlertDialog.Builder(this)
+                .setTitle("自启动与后台运行说明（" + label + "）")
+                .setMessage(msg)
+                .setPositiveButton("我知道了", (d, w) -> openOemBackgroundSettings(key))
+                .setNegativeButton("暂不设置", null)
+                .show();
+    }
+
+    private void openOemBackgroundSettings(String brandKey) {
+        List<String[]> list = new ArrayList<>();
+        List<String[]> mi = Arrays.asList(
+                new String[]{"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"},
+                new String[]{"com.miui.securitycenter", "com.miui.appmanager.ApplicationsDetailsActivity"});
+        List<String[]> op = Arrays.asList(
+                new String[]{"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+                new String[]{"com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"},
+                new String[]{"com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"},
+                new String[]{"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.FakeActivity"});
+        List<String[]> vi = Arrays.asList(
+                new String[]{"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
+                new String[]{"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"},
+                new String[]{"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity"});
+        List<String[]> hw = Arrays.asList(
+                new String[]{"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+                new String[]{"com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"},
+                new String[]{"com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"});
+        List<String[]> sa = Collections.singletonList(
+                new String[]{"com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"});
+
+        switch (brandKey) {
+            case "xiaomi": list.addAll(mi); break;
+            case "oppo": list.addAll(op); break;
+            case "vivo": list.addAll(vi); break;
+            case "huawei": list.addAll(hw); break;
+            case "samsung": list.addAll(sa); break;
+            default: break;
+        }
+        // 其余品牌的候选页也放在后面兜底尝试
+        list.addAll(mi); list.addAll(op); list.addAll(vi); list.addAll(hw); list.addAll(sa);
+
+        for (String[] c : list) {
             try {
                 Intent i = new Intent();
                 i.setComponent(new ComponentName(c[0], c[1]));
                 i.putExtra("packageName", getPackageName());
-                startActivity(i);
-                toast("请在列表中为本应用开启「自启动 / 允许后台活动」，小米红米还请在应用详情开启「后台弹出界面」");
-                return;
+                if (i.resolveActivity(getPackageManager()) != null) {
+                    startActivity(i);
+                    toast("已跳转到自启动/后台设置页，请按刚才的说明为本应用开启权限");
+                    return;
+                }
             } catch (Throwable ignored) {}
         }
+        // 找不到专用页时，跳转系统电池优化白名单列表或本应用详情页
+        try {
+            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            toast("未找到专用自启动页，已打开电池优化设置，请将本应用设为「不优化 / 无限制」");
+            return;
+        } catch (Throwable ignored) {}
         try {
             startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:" + getPackageName())));
-            toast("已进入本应用系统设置，请允许自启动/后台活动及「后台弹出界面」权限");
+            toast("已进入本应用系统设置，请允许自启动、后台活动及「后台弹出界面」权限");
         } catch (Throwable t) {
-            toast("请手动到系统设置为本应用开启自启动和后台弹出界面权限");
+            toast("跳转失败，请手动到系统设置搜索「自启动管理」并为本应用开启权限");
         }
+    }
+
+    private void showAccessibilityNotConnectedDialog() {
+        String msg = "系统设置里虽然写了已开启，但无障碍服务并没有真正连接到系统。\n\n" +
+                "在 Android 13 / 14 / 15 / 16 上，通过安装包（非手机自带应用商店）侧载安装的 App 默认会被「受限设置」（Restricted Settings）拦截，导致无障碍开关失效。\n\n" +
+                "【解决办法】\n" +
+                "1. 点下方「去无障碍设置」：先把「崩铁住校生救星自动点击」的开关关闭，再重新开启一次。\n" +
+                "2. 如果系统弹出「已因受限设置而停用」或开关打不开：点下方「打开应用详情」进入系统应用详情页，点页面右上角的三个点菜单（⋮），选择「允许受限设置 / 允许限制设置」，然后再回到无障碍设置重开一次开关。\n" +
+                "3. 操作完回到本应用，看「无障碍自动点击服务」变成绿点「已连接系统」即可。";
+        new AlertDialog.Builder(this)
+                .setTitle("无障碍已授权但未连接系统")
+                .setMessage(msg)
+                .setPositiveButton("去无障碍设置", (d, w) -> {
+                    try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
+                    catch (Throwable t) { toast("请手动到系统设置搜索「无障碍」"); }
+                })
+                .setNegativeButton("打开应用详情", (d, w) -> {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (Throwable t) { toast("无法打开应用详情页：" + t.getMessage()); }
+                })
+                .show();
     }
 
     private void showHelp() {
