@@ -17,8 +17,8 @@ android {
         applicationId 'com.m7auto.timer'
         minSdk 26
         targetSdk 34
-        versionCode 9
-        versionName '1.2.0'
+        versionCode 10
+        versionName '1.1.0'
     }
 
     if (hasLocalKeystore) {
