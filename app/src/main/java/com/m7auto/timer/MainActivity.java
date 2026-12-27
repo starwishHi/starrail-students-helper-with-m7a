@@ -79,6 +79,7 @@ public class MainActivity extends Activity {
     private EditText editKeywords;
     private EditText editTimeout;
     private Switch switchAutoHome;
+    private Switch switchAutoScreenOffDone;
     private EditText editPreSteps;
     private EditText editPostSteps;
     private LinearLayout permContainer;
@@ -130,6 +131,7 @@ public class MainActivity extends Activity {
         buildHeader(root);
         buildTimerCard(root);
         buildTargetCard(root);
+        buildAutoScreenOffCard(root);
         buildStepsCard(root);
         buildPermissionCard(root);
         buildTestCard(root);
@@ -721,6 +723,28 @@ public class MainActivity extends Activity {
         autoHomeRow.addView(switchAutoHome);
     }
 
+    private void buildAutoScreenOffCard(LinearLayout root) {
+        LinearLayout c = card(root, "任务完成后自动息屏（独立功能）",
+                "独立于下方的「动作步骤编排（进阶玩法）」，无需在步骤里写指令。勾选立即生效。");
+
+        LinearLayout row = horizontalRow(c, 0, 6);
+        TextView label = tv("识别到三月七小助手完成任务后自动给手机息屏", 14, COLOR_TEXT, true);
+        row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        switchAutoScreenOffDone = new Switch(this);
+        switchAutoScreenOffDone.setChecked(Prefs.isAutoScreenOffOnDone(this));
+        switchAutoScreenOffDone.setOnCheckedChangeListener((btn, checked) -> {
+            Prefs.setAutoScreenOffOnDone(this, checked);
+            toast(checked ? "已开启：小助手跑完任务后将自动息屏" : "已关闭完成后自动息屏");
+        });
+        row.addView(switchAutoScreenOffDone);
+
+        c.addView(tv("判断方式：由本软件成功拉起并开始小助手任务后，后台持续观察小助手界面，当底部大按钮从「停止」恢复为「开始…」且连续确认 2 次（间隔 10 秒）后，自动发送系统关屏指令息屏。\n"
+                + "注意事项：\n"
+                + "· 需要保持无障碍服务开启并连接系统（用于识别界面和关屏，需安卓 9.0 及以上）。\n"
+                + "· 后台虚拟屏模式下小助手窗口不在前台属正常，会继续监控不误判；最长监控 60 分钟。若屏幕中途已被手动按灭，会自动结束监控。\n"
+                + "· 小助手运行期间屏幕需保持点亮（尤其是网页版，锁屏会暂停任务），本功能只负责在识别到完成后把屏幕关掉。", 12, COLOR_SUB, false));
+    }
+
     private void buildStepsCard(LinearLayout root) {
         LinearLayout c = card(root, "动作步骤编排（进阶玩法）",
                 "每行写一条指令（# 开头为注释）。可用指令：亮屏、回桌面、返回、等待 秒数（如「等待 3」）、打开应用 包名（可省略包名）。点击成功后步骤还额外支持：点击文字 内容（自动重试 8 秒）、关屏（锁屏省电）。");
@@ -1001,6 +1025,7 @@ public class MainActivity extends Activity {
         editKeywords.setText(Prefs.getKeywordsRaw(this));
         editTimeout.setText(String.valueOf(Prefs.getTimeoutSec(this)));
         switchAutoHome.setChecked(Prefs.isAutoHomeTab(this));
+        if (switchAutoScreenOffDone != null) switchAutoScreenOffDone.setChecked(Prefs.isAutoScreenOffOnDone(this));
         editPreSteps.setText(Prefs.getPreSteps(this));
         editPostSteps.setText(Prefs.getPostSteps(this));
         if (workdayOnlyBox != null) {

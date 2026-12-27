@@ -39,6 +39,7 @@ public final class ConfigCodec {
             root.put("keywords", Prefs.getKeywordsRaw(c));
             root.put("timeoutSec", Prefs.getTimeoutSec(c));
             root.put("autoHomeTab", Prefs.isAutoHomeTab(c));
+            root.put("autoScreenOffOnDone", Prefs.isAutoScreenOffOnDone(c));
             root.put("preSteps", Prefs.getPreSteps(c));
             root.put("postSteps", Prefs.getPostSteps(c));
             boolean[] wd = Prefs.getWeekDays(c);
@@ -75,6 +76,7 @@ public final class ConfigCodec {
                 throw new IllegalArgumentException("超时秒数必须在 15～180 之间，当前为：" + timeout);
             }
             boolean autoHome = root.optBoolean("autoHomeTab", Prefs.isAutoHomeTab(c));
+            boolean autoScreenOff = root.optBoolean("autoScreenOffOnDone", Prefs.isAutoScreenOffOnDone(c));
             String preSteps = root.optString("preSteps", "");
             String postSteps = root.optString("postSteps", "");
 
@@ -126,6 +128,7 @@ public final class ConfigCodec {
                     .putString(Prefs.KEY_KEYWORDS, keywords)
                     .putInt(Prefs.KEY_TIMEOUT, timeout)
                     .putBoolean(Prefs.KEY_AUTO_HOME, autoHome)
+                    .putBoolean(Prefs.KEY_AUTO_SCREEN_OFF_DONE, autoScreenOff)
                     .putString(Prefs.KEY_PRE_STEPS, preSteps)
                     .putString(Prefs.KEY_POST_STEPS, postSteps)
                     .apply();

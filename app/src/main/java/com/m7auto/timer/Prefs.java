@@ -25,6 +25,7 @@ public final class Prefs {
     public static final String KEY_KEYWORDS = "keywords";
     public static final String KEY_TIMEOUT = "timeout_sec";
     public static final String KEY_AUTO_HOME = "auto_home_tab";
+    public static final String KEY_AUTO_SCREEN_OFF_DONE = "auto_screen_off_on_done"; // 小助手任务完成后自动息屏（独立于进阶步骤）
     public static final String KEY_PRE_STEPS = "pre_steps";
     public static final String KEY_POST_STEPS = "post_steps";
     public static final String KEY_LAST_SUCCESS = "last_success_at";
@@ -116,6 +117,14 @@ public final class Prefs {
 
     public static boolean isAutoHomeTab(Context c) {
         return sp(c).getBoolean(KEY_AUTO_HOME, true);
+    }
+
+    public static boolean isAutoScreenOffOnDone(Context c) {
+        return sp(c).getBoolean(KEY_AUTO_SCREEN_OFF_DONE, false);
+    }
+
+    public static void setAutoScreenOffOnDone(Context c, boolean v) {
+        sp(c).edit().putBoolean(KEY_AUTO_SCREEN_OFF_DONE, v).apply();
     }
 
     public static String getPreSteps(Context c) {

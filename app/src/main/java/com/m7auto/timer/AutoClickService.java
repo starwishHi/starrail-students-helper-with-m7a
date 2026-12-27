@@ -61,6 +61,15 @@ public class AutoClickService extends AccessibilityService {
     private boolean blockingHintClickedPage = false;
     private String blockReason = null;
 
+    // 完成后自动息屏监控状态（独立于进阶动作步骤）
+    private boolean doneWatchActive = false;
+    private String doneWatchPkg = "";
+    private List<String> doneWatchKws = new ArrayList<>();
+    private long doneWatchStartElapsed = 0L;
+    private int doneConfirmHits = 0;
+    private long lastDoneHiddenLogAt = 0L;
+    private static final long DONE_WATCH_MAX_MS = 60L * 60L * 1000L; // 最长监控 60 分钟
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -85,6 +94,7 @@ public class AutoClickService extends AccessibilityService {
     @Override
     public boolean onUnbind(Intent intent) {
         stopClickTask();
+        stopDoneWatch();
         if (instance == this) instance = null;
         return super.onUnbind(intent);
     }
@@ -92,6 +102,7 @@ public class AutoClickService extends AccessibilityService {
     @Override
     public void onDestroy() {
         stopClickTask();
+        stopDoneWatch();
         if (instance == this) instance = null;
         super.onDestroy();
     }
@@ -196,7 +207,118 @@ public class AutoClickService extends AccessibilityService {
             callback = null;
         }
         if (handler != null) handler.removeCallbacks(tickRunnable);
+        if (success && Prefs.isAutoScreenOffOnDone(this)) {
+            final String pkgCopy = targetPackage;
+            final List<String> kwsCopy = new ArrayList<>(keywords);
+            if (handler != null) handler.post(() -> startDoneWatch(pkgCopy, kwsCopy));
+        }
         if (cb != null) cb.onDone(success, message);
+    }
+
+    /** 启动「小助手任务完成后自动息屏」后台监控（独立于前后进阶动作步骤）。 */
+    private synchronized void startDoneWatch(String pkg, List<String> kws) {
+        stopDoneWatch();
+        if (!Prefs.isAutoScreenOffOnDone(this) || pkg == null || pkg.isEmpty()) return;
+        if (android.os.Build.VERSION.SDK_INT < 28) {
+            LogStore.add(this, "已开启完成后自动息屏，但当前安卓版本低于 9.0，不支持无障碍一键关屏");
+            return;
+        }
+        doneWatchPkg = pkg;
+        doneWatchKws = kws != null ? new ArrayList<>(kws) : Prefs.getKeywordList(this);
+        doneWatchStartElapsed = SystemClock.elapsedRealtime();
+        doneConfirmHits = 0;
+        lastDoneHiddenLogAt = 0L;
+        doneWatchActive = true;
+        LogStore.add(this, "完成后自动息屏：已开启后台观察，识别到小助手底部按钮从「停止」恢复为「开始…」后将自动息屏");
+        if (handler != null) handler.postDelayed(doneWatchRunnable, 10_000L);
+    }
+
+    private synchronized void stopDoneWatch() {
+        doneWatchActive = false;
+        doneConfirmHits = 0;
+        if (handler != null) handler.removeCallbacks(doneWatchRunnable);
+    }
+
+    private final Runnable doneWatchRunnable = new Runnable() {
+        @Override public void run() {
+            if (!doneWatchActive) return;
+            try {
+                doDoneWatchTick();
+            } catch (Throwable t) {
+                LogStore.add(AutoClickService.this, "自动息屏监控轮询异常：" + t.getMessage());
+                if (doneWatchActive && handler != null) handler.postDelayed(doneWatchRunnable, 15_000L);
+            }
+        }
+    };
+
+    private void doDoneWatchTick() {
+        if (!doneWatchActive) return;
+        if (!Prefs.isAutoScreenOffOnDone(this)) {
+            stopDoneWatch();
+            LogStore.add(this, "完成后自动息屏开关已关闭，已停止本次后台观察");
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long elapsed = now - doneWatchStartElapsed;
+        if (elapsed > DONE_WATCH_MAX_MS) {
+            stopDoneWatch();
+            LogStore.add(this, "完成后自动息屏：已连续监控 60 分钟未识别到结束信号，已停止监控（本次不再自动息屏）");
+            return;
+        }
+        // 屏幕若已经被手动按灭，则不需要再自动息屏，直接收尾
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) {
+                stopDoneWatch();
+                LogStore.add(this, "完成后自动息屏：检测到屏幕当前已是熄灭状态，本次监控结束");
+                return;
+            }
+        } catch (Throwable ignored) {}
+
+        List<AccessibilityNodeInfo> roots = collectRoots(doneWatchPkg);
+        if (roots.isEmpty()) {
+            // 后台虚拟屏模式或切到其它应用时窗口不可见：不判为完成，继续耐心观察
+            doneConfirmHits = 0;
+            if (now - lastDoneHiddenLogAt > 3 * 60_000L) {
+                lastDoneHiddenLogAt = now;
+                LogStore.add(this, "完成后自动息屏：小助手窗口当前不在前台（后台虚拟屏运行属正常），继续后台观察…");
+            }
+            if (doneWatchActive && handler != null) handler.postDelayed(doneWatchRunnable, 12_000L);
+            return;
+        }
+
+        boolean stopVisible = hasBottomButton(roots, "停止");
+        List<Candidate> startCandidates = findCandidates(roots, doneWatchKws);
+        boolean startBack = !startCandidates.isEmpty() && !stopVisible;
+
+        if (stopVisible) {
+            doneConfirmHits = 0;
+        } else if (startBack && elapsed >= 45_000L) {
+            // 至少运行 45 秒后才允许判完成，并需连续 2 次轮询（间隔 10 秒）确认，避免界面加载抖动误判
+            doneConfirmHits++;
+        } else {
+            doneConfirmHits = 0;
+        }
+
+        if (doneConfirmHits >= 2) {
+            final String label = startCandidates.get(0).label;
+            stopDoneWatch();
+            LogStore.add(this, "完成后自动息屏：已确认小助手任务完成（底部恢复为「" + label + "」且「停止」已消失，连续确认 2 次），即将自动息屏");
+            try { Notifier.postResult(this, true, "已识别到三月七小助手完成任务，手机即将自动息屏"); } catch (Throwable ignored) {}
+            handler.postDelayed(() -> {
+                try {
+                    AutoClickService svc = AutoClickService.instance;
+                    boolean ok = svc != null && svc.performGlobalAction(
+                            android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN);
+                    LogStore.add(AutoClickService.this, ok ? "已发送系统关屏指令，手机自动息屏完成"
+                            : "自动息屏指令未生效（请确认无障碍服务保持开启连接）");
+                } catch (Throwable t) {
+                    LogStore.add(AutoClickService.this, "自动息屏执行异常：" + t.getMessage());
+                }
+            }, 1500L);
+            return;
+        }
+        if (doneWatchActive && handler != null) handler.postDelayed(doneWatchRunnable, 10_000L);
     }
 
     private final Runnable tickRunnable = new Runnable() {
