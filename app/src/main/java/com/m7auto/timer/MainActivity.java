@@ -83,6 +83,10 @@ public class MainActivity extends Activity {
     private EditText editPreSteps;
     private EditText editPostSteps;
     private LinearLayout permContainer;
+    // 国产 ROM 的自启动/后台锁定无系统读取接口：本次进程内手动确认后才变绿，冷启动重新强制自检
+    private static boolean oemBgManualOk = false;
+    private final List<String> mandatoryMissing = new ArrayList<>();
+    private boolean bypassMandatoryCheck = false;
     private TextView logView;
     private Dialog noticeDialog;
     private final CheckBox[] weekCheckBoxes = new CheckBox[7];
@@ -337,14 +341,12 @@ public class MainActivity extends Activity {
         switchEnabled = new Switch(this);
         switchEnabled.setChecked(Prefs.isEnabled(this));
         switchEnabled.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            saveSettings(isChecked);
-            long next = AlarmScheduler.schedule(this);
-            if (isChecked) {
-                toast(next > 0 ? "已开启定时，下次执行：" + Prefs.formatDateTime(next) : "总开关已开启，但下方没有启用的时间点");
-            } else {
-                toast("已关闭全部定时");
+            if (isChecked && !bypassMandatoryCheck && !mandatoryMissing.isEmpty()) {
+                switchEnabled.setChecked(false);
+                showMandatoryCheckDialog();
+                return;
             }
-            refreshStatusOnly();
+            applyTimerSwitch(isChecked);
         });
         switchRow.addView(switchEnabled);
 
@@ -825,22 +827,32 @@ public class MainActivity extends Activity {
     }
 
     private void buildPermissionCard(LinearLayout root) {
-        LinearLayout c = card(root, "运行所需权限自检", "红灯项建议全部点右侧按钮开启，否则可能出现准点无法弹出小助手或点了没反应。");
+        LinearLayout c = card(root, "运行所需权限自检（强制自检）",
+                "带「必检」标记的项目必须全部变绿；若有红点，开启定时时会强制弹窗提醒，否则熄屏定时到点大概率无法拉起小助手。");
+
+        TextView explain = tv("【为什么必须开启这些权限】\n"
+                + "• 自启动：手机重启或清理后台后，允许本软件自己启动来接收定时闹钟。\n"
+                + "• 后台锁定 / 后台弹出界面：定时到点允许从后台直接把小助手弹到前台（国产 ROM 默认会拦截）。\n"
+                + "• 电池设为无限制 / 不受电池优化：防止系统深度休眠延迟闹钟或直接杀掉本软件服务。\n"
+                + "注：国产机的「自启动 / 后台锁定」没有系统读取接口，点「去设置」按厂商说明开启后，请点「我已设好」确认；每次重新打开软件都会再次强制自检。电池项可在「设置 → 电池 → 应用耗电管理」里选「无限制」。",
+                11.5f, COLOR_SUB, false);
+        explain.setBackground(strokeBg(Color.parseColor("#FFF7FA"), Color.parseColor("#F3DCE6"), 10));
+        explain.setPadding(dp(10), dp(10), dp(10), dp(10));
+        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(ep, 0, 6, 0, 8);
+        explain.setLayoutParams(ep);
+        c.addView(explain);
+
         permContainer = new LinearLayout(this);
         permContainer.setOrientation(LinearLayout.VERTICAL);
         c.addView(permContainer);
-
-        Button oemBtn = makeBtn("打开自启动 / 后台运行设置（国产机必看）", COLOR_PINK_LIGHT, COLOR_PINK_DARK,
-                v -> showOemGuideDialog());
-        LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        margin(op, 0, 10, 0, 0);
-        c.addView(oemBtn, op);
     }
 
     private void rebuildPermissions() {
         if (permContainer == null) return;
         permContainer.removeAllViews();
+        mandatoryMissing.clear();
 
         boolean a11yEnabled = AutoClickService.isServiceEnabled(this);
         boolean a11yConnected = AutoClickService.instance != null;
@@ -854,7 +866,7 @@ public class MainActivity extends Activity {
                         try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
                         catch (Throwable t) { toast("请手动到系统设置搜索「无障碍」"); }
                     }
-                });
+                }, true);
 
         boolean exactOk = Prefs.canExactAlarm(this);
         if (Build.VERSION.SDK_INT >= 31) {
@@ -871,7 +883,7 @@ public class MainActivity extends Activity {
         }
 
         boolean overlayOk = Settings.canDrawOverlays(this);
-        addPermRow("悬浮窗权限", "核心：防止安卓 10+ 后台限制拦截小助手弹出",
+        addPermRow("悬浮窗权限", "必检：防止安卓 10+ 后台限制拦截小助手弹出",
                 overlayOk, "去授权", v -> {
                     try {
                         startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -880,7 +892,7 @@ public class MainActivity extends Activity {
                         startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 Uri.parse("package:" + getPackageName())));
                     }
-                });
+                }, true);
 
         boolean notifOk = Build.VERSION.SDK_INT < 33 ||
                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
@@ -894,21 +906,24 @@ public class MainActivity extends Activity {
                     }
                 });
 
+        // 必检项：自启动 + 后台锁定/后台弹出界面（国产 ROM 无读取接口，采用「去设置 + 我已设好」确认，冷启动重新自检）
+        addOemMandatoryRow();
+
         boolean batteryOk = false;
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             batteryOk = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
         } catch (Throwable ignored) {}
-        addPermRow("忽略电池优化", "防止息屏后系统休眠延迟或杀掉定时任务",
+        addPermRow("电池设为无限制（忽略电池优化）", "必检：防止息屏后系统深度休眠延迟闹钟或杀掉后端服务；部分国产机还需在「电池 → 应用耗电管理」选「无限制」",
                 batteryOk, "去设置", v -> {
                     try {
                         startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                                 Uri.parse("package:" + getPackageName())));
                     } catch (Throwable t) {
                         try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
-                        catch (Throwable ignored) { toast("请在应用详情页手动关闭电池优化"); }
+                        catch (Throwable ignored) { toast("请到「设置 → 电池 → 应用耗电管理」把本应用设为无限制"); }
                     }
-                });
+                }, true);
 
         if (Build.VERSION.SDK_INT >= 34) {
             boolean fsiOk = false;
@@ -927,9 +942,112 @@ public class MainActivity extends Activity {
                         }
                     });
         }
+
+        // 强制自检结果汇总，置顶显示
+        TextView summary;
+        if (mandatoryMissing.isEmpty()) {
+            summary = tv("✓ 强制自检已全部通过：必检项均已就绪，熄屏定时可正常触发",
+                    12.5f, COLOR_GREEN, true);
+            summary.setBackground(strokeBg(Color.parseColor("#EEF8F0"), Color.parseColor("#A5D6A7"), 10));
+        } else {
+            summary = tv("✕ 强制自检未通过（" + mandatoryMissing.size() + " 项必检未就绪：" +
+                    TextUtils.join("、", mandatoryMissing) + "）— 请点各行按钮全部变绿后再开启定时",
+                    12.5f, COLOR_RED, true);
+            summary.setBackground(strokeBg(Color.parseColor("#FFF0F0"), Color.parseColor("#F5A3A3"), 10));
+        }
+        summary.setPadding(dp(10), dp(10), dp(10), dp(10));
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(sp, 0, 0, 0, 4);
+        summary.setLayoutParams(sp);
+        permContainer.addView(summary, 0);
+    }
+
+    private void applyTimerSwitch(boolean isChecked) {
+        saveSettings(isChecked);
+        long next = AlarmScheduler.schedule(this);
+        if (isChecked) {
+            toast(next > 0 ? "已开启定时，下次执行：" + Prefs.formatDateTime(next) : "总开关已开启，但下方没有启用的时间点");
+        } else {
+            toast("已关闭全部定时");
+        }
+        refreshStatusOnly();
+        rebuildPermissions();
+    }
+
+    /** 开启定时前强制自检：必检项未全部就绪时弹窗列出缺项，可去补设置或选择仍然开启。 */
+    private void showMandatoryCheckDialog() {
+        String missing = TextUtils.join("、", mandatoryMissing);
+        new AlertDialog.Builder(this)
+                .setTitle("强制自检未通过，暂不建议开启定时")
+                .setMessage("以下必检项尚未就绪：\n" + missing
+                        + "\n\n这些权限关系到熄屏定时到点时能否准点唤醒、允许本软件在后台拉起小助手并点击开始。"
+                        + "\n请往下找到「运行所需权限自检（强制自检）」，把带「必检」的红点项全部变绿后再开启定时，否则可能到点不触发。")
+                .setPositiveButton("去补设置", (d, w) -> toast("请向下滚动到「运行所需权限自检」，把红点必检项全部变绿"))
+                .setNegativeButton("仍然开启", (d, w) -> {
+                    bypassMandatoryCheck = true;
+                    if (switchEnabled != null) switchEnabled.setChecked(true);
+                    bypassMandatoryCheck = false;
+                })
+                .show();
+    }
+
+    /** 自启动 + 后台锁定/后台弹出界面：两枚按钮（去设置 / 我已设好），每次冷启动重新确认。 */
+    private void addOemMandatoryRow() {
+        boolean ok = oemBgManualOk;
+        if (!ok) mandatoryMissing.add("自启动与后台锁定");
+        LinearLayout row = horizontalRow(permContainer, 0, 0);
+        row.setPadding(0, dp(10), 0, dp(10));
+        TextView dot = tv("●", 14, ok ? COLOR_GREEN : COLOR_RED, true);
+        LinearLayout.LayoutParams dotp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(dotp, 0, 0, 8, 0);
+        row.addView(dot, dotp);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(tv("必检 · 自启动与后台锁定（国产机必看）", 14, COLOR_TEXT, true));
+        TextView s = tv(ok
+                ? "已确认开启自启动与后台锁定（每次重新打开软件会再次强制自检）"
+                : "必检：开启「自启动」+「后台锁定/后台弹出界面」，否则定时到点系统可能拦截小助手弹出；按厂商说明开好后点「我已设好」",
+                11.5f, COLOR_SUB, false);
+        s.setMaxLines(3);
+        texts.addView(s);
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (ok) {
+            TextView tag = tv("已就绪", 12, COLOR_GREEN, true);
+            tag.setPadding(dp(8), dp(4), 0, dp(4));
+            row.addView(tag);
+        } else {
+            LinearLayout btns = new LinearLayout(this);
+            btns.setOrientation(LinearLayout.VERTICAL);
+            Button go = makeBtn("去设置", COLOR_PINK_LIGHT, COLOR_PINK_DARK, v -> showOemGuideDialog());
+            go.setTextSize(12f);
+            go.setMinHeight(dp(34));
+            Button confirm = makeBtn("我已设好", COLOR_PINK, Color.WHITE, v -> {
+                oemBgManualOk = true;
+                rebuildPermissions();
+                toast("已确认自启动与后台锁定开启，每次重新打开软件会再次自检");
+            });
+            confirm.setTextSize(12f);
+            confirm.setMinHeight(dp(34));
+            btns.addView(go);
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            margin(cp, 0, 6, 0, 0);
+            btns.addView(confirm, cp);
+            row.addView(btns);
+        }
     }
 
     private void addPermRow(String title, String sub, boolean ok, String btnLabel, View.OnClickListener click) {
+        addPermRow(title, sub, ok, btnLabel, click, false);
+    }
+
+    private void addPermRow(String title, String sub, boolean ok, String btnLabel, View.OnClickListener click, boolean required) {
+        if (required && !ok) mandatoryMissing.add(title.replace("必检 · ", ""));
+        String displayTitle = required ? "必检 · " + title : title;
         LinearLayout row = horizontalRow(permContainer, 0, 0);
         row.setPadding(0, dp(10), 0, dp(10));
 
@@ -941,7 +1059,7 @@ public class MainActivity extends Activity {
 
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
-        texts.addView(tv(title, 14, COLOR_TEXT, true));
+        texts.addView(tv(displayTitle, 14, COLOR_TEXT, true));
         TextView s = tv(sub, 11.5f, COLOR_SUB, false);
         s.setMaxLines(2);
         s.setEllipsize(TextUtils.TruncateAt.END);
@@ -1047,7 +1165,9 @@ public class MainActivity extends Activity {
             workdayOnlyBox.setChecked(Prefs.isWorkdayOnly(this));
             updateDayFilterUi();
         }
+        bypassMandatoryCheck = true;
         switchEnabled.setChecked(Prefs.isEnabled(this));
+        bypassMandatoryCheck = false;
     }
 
     private void saveSettings(boolean enableFlag) {
@@ -1162,7 +1282,9 @@ public class MainActivity extends Activity {
 
     private void refreshAll() {
         if (switchEnabled != null && switchEnabled.isChecked() != Prefs.isEnabled(this)) {
+            bypassMandatoryCheck = true;
             switchEnabled.setChecked(Prefs.isEnabled(this));
+            bypassMandatoryCheck = false;
         }
         rebuildSlotsList();
         refreshStatusOnly();
