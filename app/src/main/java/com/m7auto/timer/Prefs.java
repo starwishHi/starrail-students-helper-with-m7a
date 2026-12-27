@@ -34,6 +34,8 @@ public final class Prefs {
     public static final String KEY_WEEK_DAYS = "week_days";                 // 周一~周日 7 个开关，如 1,1,1,1,1,0,0
     public static final String KEY_WORKDAY_ONLY = "workday_only";           // 工作日（自动跳过调休）
     public static final String KEY_CUSTOM_HOLIDAYS = "custom_holidays";     // 用户追加导入的节假日数据
+    public static final String KEY_ONLINE_HOLIDAYS = "online_holidays";     // 联网拉取的最新节假日/调休数据
+    public static final String KEY_HOLIDAY_LAST_UPDATE = "holiday_last_update_ms"; // 上次联网成功更新时间戳
 
     public static class ScheduleSlot {
         public int hour;

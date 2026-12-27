@@ -17,6 +17,9 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -83,6 +86,9 @@ public class MainActivity extends Activity {
     private final CheckBox[] weekCheckBoxes = new CheckBox[7];
     private CheckBox workdayOnlyBox;
     private TextView dayFilterHintView;
+    private Button onlineHolidayBtn;
+    private TextView holidayOnlineStatusView;
+    private boolean holidayUpdating = false;
 
     private final Handler refreshHandler = new Handler(Looper.getMainLooper());
     private final Runnable periodicRefresh = new Runnable() {
@@ -132,6 +138,12 @@ public class MainActivity extends Activity {
         setContentView(scroll);
         loadInputsFromPrefs();
         refreshAll();
+
+        // 节假日表超过 24 小时未联网更新时，后台静默拉取一次今年/明年的最新安排
+        long lastHolidaySync = Prefs.sp(this).getLong(Prefs.KEY_HOLIDAY_LAST_UPDATE, 0L);
+        if (System.currentTimeMillis() - lastHolidaySync > 24L * 3600L * 1000L) {
+            updateHolidaysOnlineNow(true);
+        }
 
         // 打开软件时自动弹出全屏「用前先看」，除非用户已勾选「以后不再弹出此窗口」
         if (!Prefs.sp(this).getBoolean(Prefs.KEY_SKIP_START_NOTICE, false)) {
@@ -400,7 +412,22 @@ public class MainActivity extends Activity {
         dayFilterHintView.setLayoutParams(hlp);
         c.addView(dayFilterHintView);
 
-        Button importHolidayBtn = smallBtn("导入更新年份节假日 JSON（如 2028 年官方放假表）", v -> importHolidayJsonFile());
+        onlineHolidayBtn = makeBtn("联网更新放假调休表（获取今年/明年最新官方安排）",
+                COLOR_PINK_LIGHT, COLOR_PINK_DARK, v -> updateHolidaysOnlineNow(false));
+        LinearLayout.LayoutParams ohlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(ohlp, 0, 4, 0, 4);
+        c.addView(onlineHolidayBtn, ohlp);
+
+        holidayOnlineStatusView = tv("", 11.5f, COLOR_SUB, false);
+        LinearLayout.LayoutParams hslp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(hslp, 0, 0, 0, 6);
+        holidayOnlineStatusView.setLayoutParams(hslp);
+        c.addView(holidayOnlineStatusView);
+        updateHolidayOnlineStatus();
+
+        Button importHolidayBtn = smallBtn("手动导入节假日 JSON 文件（离线导入 holiday-cn 格式）", v -> importHolidayJsonFile());
         importHolidayBtn.setTextSize(11.5f);
         LinearLayout.LayoutParams ibp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -444,7 +471,7 @@ public class MainActivity extends Activity {
         }
         if (dayFilterHintView != null) {
             if (workday) {
-                dayFilterHintView.setText("已开启工作日模式：所有官方工作日自动运行，跳过法定节假日和调休放假日，调休补班的周末也会执行。上方星期勾选暂不生效（已内置 2026～2027 年国务院放假表，离线判断）。");
+                dayFilterHintView.setText("已开启工作日模式：所有官方工作日自动运行，跳过法定节假日和调休放假日，调休补班的周末也会执行。上方星期勾选暂不生效（内置离线表 + 联网自动同步最新官方安排）。");
                 dayFilterHintView.setTextColor(COLOR_SUB);
             } else {
                 boolean any = false;
@@ -458,6 +485,72 @@ public class MainActivity extends Activity {
                 }
             }
         }
+    }
+
+    private boolean isNetworkConnected() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            Network n = cm.getActiveNetwork();
+            NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Throwable t) {
+            return true; // 检测失败时仍然尝试连接
+        }
+    }
+
+    private void updateHolidayOnlineStatus() {
+        if (holidayOnlineStatusView == null) return;
+        long last = Prefs.sp(this).getLong(Prefs.KEY_HOLIDAY_LAST_UPDATE, 0L);
+        holidayOnlineStatusView.setText("节假日表当前收录年份：" + HolidayCalendar.coveredYearsText(this)
+                + " ｜ 上次联网更新：" + (last > 0 ? Prefs.formatDateTime(last) : "尚未联网更新（用内置表）"));
+    }
+
+    private void updateHolidaysOnlineNow(final boolean silent) {
+        if (holidayUpdating) return;
+        if (!isNetworkConnected()) {
+            if (!silent) toast("当前手机未连接网络，请连接 Wi-Fi 或移动数据后再更新");
+            return;
+        }
+        holidayUpdating = true;
+        if (onlineHolidayBtn != null) {
+            onlineHolidayBtn.setEnabled(false);
+            onlineHolidayBtn.setText("正在联网获取官方放假调休表...");
+        }
+        if (!silent) toast("开始联网获取最新节假日与调休安排...");
+
+        new Thread(() -> {
+            String summary = null;
+            String err = null;
+            try {
+                summary = HolidayCalendar.updateFromNetwork(getApplicationContext());
+            } catch (Throwable t) {
+                err = String.valueOf(t.getMessage());
+            }
+            final String fSummary = summary;
+            final String fErr = err;
+            runOnUiThread(() -> {
+                holidayUpdating = false;
+                if (onlineHolidayBtn != null) {
+                    onlineHolidayBtn.setEnabled(true);
+                    onlineHolidayBtn.setText("联网更新放假调休表（获取今年/明年最新官方安排）");
+                }
+                if (fSummary != null) {
+                    LogStore.add(MainActivity.this, (silent ? "后台自动" : "手动") + fSummary);
+                    refreshAll();
+                    rebuildSlotsList();
+                    if (!silent) toast(fSummary);
+                } else {
+                    if (!silent) {
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("联网更新节假日未成功")
+                                .setMessage(fErr + "\n\n你仍可继续使用内置离线节假日表，或手动导入 JSON 文件。")
+                                .setPositiveButton("知道了", null)
+                                .show();
+                    }
+                }
+            });
+        }, "m7-holiday-sync").start();
     }
 
     private void importHolidayJsonFile() {
@@ -962,6 +1055,7 @@ public class MainActivity extends Activity {
         rebuildPermissions();
         if (logView != null) logView.setText(LogStore.get(this));
         updateDayFilterUi();
+        updateHolidayOnlineStatus();
     }
 
     private void refreshStatusOnly() {
@@ -1209,7 +1303,7 @@ public class MainActivity extends Activity {
                 "• 锁屏密码：密码锁屏可能挡住点击，建议定时时段无密码滑动解锁。\n\n" +
                 "• 防误停：主按钮匹配绝不会点「停止」；后置「点击文字」是你自己写的指令，请只写「确认」「确定」这类安全词。\n\n" +
                 "• 导入规则：支持 JSON 文件和剪贴板两种方式。坏文件会先被拦截，不会覆盖你现有配置。\n\n" +
-                "• 本应用不联网、不收集任何信息。";
+                "• 隐私说明：仅在联网更新放假调休表时下载公开的节假日 JSON，不上传任何配置、日志或个人数据。";
 
         final Dialog d = new Dialog(this);
         noticeDialog = d;
