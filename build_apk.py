@@ -125,7 +125,7 @@ def main():
         "--manifest", ROOT / "app/src/main/AndroidManifest.xml",
         "--java", gen_dir,
         "--min-sdk-version", "26", "--target-sdk-version", "34",
-        "--version-code", "6", "--version-name", "1.1.4",
+        "--version-code", "7", "--version-name", "1.1.5",
         compiled_zip
     ], "aapt2 链接资源并生成 R.java")
 

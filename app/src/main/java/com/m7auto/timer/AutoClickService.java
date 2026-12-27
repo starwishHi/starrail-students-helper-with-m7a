@@ -155,13 +155,7 @@ public class AutoClickService extends AccessibilityService {
                                                 ClickCallback cb) {
         if (handler == null) handler = new Handler(Looper.getMainLooper());
         stopClickTaskLocked();
-        if (!ignoreCooldown) {
-            long sinceLast = System.currentTimeMillis() - Prefs.getLastSuccess(this);
-            if (Prefs.getLastSuccess(this) > 0 && sinceLast < 5 * 60 * 1000L) {
-                if (cb != null) cb.onDone(true, "距离上次成功点击不足 5 分钟，为避免重复操作已自动跳过");
-                return true;
-            }
-        }
+        // 已移除 5 分钟冷却限制，方便用户连续测试；防重复由运行互斥与「停止」按钮状态判断保护。
         this.targetPackage = pkg;
         this.keywords = new ArrayList<>(kws);
         this.autoHomeTab = autoHome;
