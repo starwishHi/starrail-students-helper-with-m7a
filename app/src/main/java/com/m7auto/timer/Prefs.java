@@ -15,17 +15,49 @@ public final class Prefs {
     private static final String NAME = "m7_prefs";
     public static final String DEFAULT_PACKAGE = "top.m7a";
     public static final String DEFAULT_KEYWORDS = "开始日常,开始每日实训,开始每日";
+    public static final int MAX_SLOTS = 10;
 
     public static final String KEY_ENABLED = "enabled";
-    public static final String KEY_HOUR = "hour";
-    public static final String KEY_MINUTE = "minute";
+    public static final String KEY_HOUR = "hour";            // 旧版单时间遗留字段（用于迁移）
+    public static final String KEY_MINUTE = "minute";        // 旧版单时间遗留字段（用于迁移）
+    public static final String KEY_SLOTS = "schedule_slots"; // 格式 h:m:1;h:m:0
     public static final String KEY_PACKAGE = "target_package";
     public static final String KEY_KEYWORDS = "keywords";
     public static final String KEY_TIMEOUT = "timeout_sec";
     public static final String KEY_AUTO_HOME = "auto_home_tab";
+    public static final String KEY_PRE_STEPS = "pre_steps";
+    public static final String KEY_POST_STEPS = "post_steps";
     public static final String KEY_LAST_SUCCESS = "last_success_at";
     public static final String KEY_NEXT_TRIGGER = "next_trigger_at";
     public static final String KEY_ALARM_CLOCK_MODE = "alarm_clock_mode";
+
+    public static class ScheduleSlot {
+        public int hour;
+        public int minute;
+        public boolean enabled;
+
+        public ScheduleSlot(int hour, int minute, boolean enabled) {
+            this.hour = hour;
+            this.minute = minute;
+            this.enabled = enabled;
+        }
+
+        public String timeText() {
+            return String.format(Locale.getDefault(), "%02d:%02d", hour, minute);
+        }
+
+        public long nextTriggerMillis() {
+            Calendar next = Calendar.getInstance();
+            next.set(Calendar.HOUR_OF_DAY, hour);
+            next.set(Calendar.MINUTE, minute);
+            next.set(Calendar.SECOND, 0);
+            next.set(Calendar.MILLISECOND, 0);
+            if (next.getTimeInMillis() <= System.currentTimeMillis() + 10_000L) {
+                next.add(Calendar.DAY_OF_MONTH, 1);
+            }
+            return next.getTimeInMillis();
+        }
+    }
 
     private Prefs() {}
 
@@ -43,10 +75,6 @@ public final class Prefs {
 
     public static int getMinute(Context c) {
         return sp(c).getInt(KEY_MINUTE, 10);
-    }
-
-    public static String getTimeText(Context c) {
-        return String.format(Locale.getDefault(), "%02d:%02d", getHour(c), getMinute(c));
     }
 
     public static String getTargetPackage(Context c) {
@@ -84,6 +112,14 @@ public final class Prefs {
         return sp(c).getBoolean(KEY_AUTO_HOME, true);
     }
 
+    public static String getPreSteps(Context c) {
+        return sp(c).getString(KEY_PRE_STEPS, "");
+    }
+
+    public static String getPostSteps(Context c) {
+        return sp(c).getString(KEY_POST_STEPS, "");
+    }
+
     public static long getLastSuccess(Context c) {
         return sp(c).getLong(KEY_LAST_SUCCESS, 0L);
     }
@@ -98,18 +134,58 @@ public final class Prefs {
         return am != null && am.canScheduleExactAlarms();
     }
 
-    /** 计算下一次触发时间；如果今天时间已过则算明天。 */
-    public static long computeNextTrigger(Context c) {
-        Calendar now = Calendar.getInstance();
-        Calendar next = (Calendar) now.clone();
-        next.set(Calendar.HOUR_OF_DAY, getHour(c));
-        next.set(Calendar.MINUTE, getMinute(c));
-        next.set(Calendar.SECOND, 0);
-        next.set(Calendar.MILLISECOND, 0);
-        if (next.getTimeInMillis() <= now.getTimeInMillis() + 10_000L) {
-            next.add(Calendar.DAY_OF_MONTH, 1);
+    public static List<ScheduleSlot> getScheduleSlots(Context c) {
+        String raw = sp(c).getString(KEY_SLOTS, null);
+        List<ScheduleSlot> list = parseSlots(raw);
+        if (!list.isEmpty()) return list;
+        // 兼容 v1.0 单时间用户：首次升级自动迁移成一条时间点
+        List<ScheduleSlot> migrated = new ArrayList<>();
+        migrated.add(new ScheduleSlot(getHour(c), getMinute(c), true));
+        return migrated;
+    }
+
+    public static void saveScheduleSlots(Context c, List<ScheduleSlot> slots) {
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (ScheduleSlot s : slots) {
+            if (s.hour < 0 || s.hour > 23 || s.minute < 0 || s.minute > 59) continue;
+            if (count >= MAX_SLOTS) break;
+            if (count > 0) sb.append(';');
+            sb.append(s.hour).append(':').append(s.minute).append(':').append(s.enabled ? 1 : 0);
+            count++;
         }
-        return next.getTimeInMillis();
+        sp(c).edit().putString(KEY_SLOTS, sb.toString()).apply();
+    }
+
+    public static List<ScheduleSlot> parseSlots(String raw) {
+        List<ScheduleSlot> out = new ArrayList<>();
+        if (raw == null || raw.trim().isEmpty()) return out;
+        for (String item : raw.split(";")) {
+            String[] parts = item.trim().split(":");
+            if (parts.length < 2) continue;
+            try {
+                int h = Integer.parseInt(parts[0].trim());
+                int m = Integer.parseInt(parts[1].trim());
+                boolean en = parts.length < 3 || !parts[2].trim().equals("0");
+                if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+                    out.add(new ScheduleSlot(h, m, en));
+                }
+            } catch (Throwable ignored) {}
+            if (out.size() >= MAX_SLOTS) break;
+        }
+        return out;
+    }
+
+    /** 所有已开启时间点中最早的一次触发时间；总开关关闭或无可用时间点返回 0。 */
+    public static long computeNextTrigger(Context c) {
+        if (!isEnabled(c)) return 0L;
+        long best = 0L;
+        for (ScheduleSlot s : getScheduleSlots(c)) {
+            if (!s.enabled) continue;
+            long t = s.nextTriggerMillis();
+            if (best == 0L || t < best) best = t;
+        }
+        return best;
     }
 
     public static String formatDateTime(long millis) {

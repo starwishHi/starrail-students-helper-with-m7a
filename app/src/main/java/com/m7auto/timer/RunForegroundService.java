@@ -1,8 +1,5 @@
 package com.m7auto.timer;
 
-import android.app.AlarmManager;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -19,10 +16,13 @@ import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 定时触发后执行完整流程的前台服务：唤醒屏幕 -> 拉起小助手 -> 无障碍点击「开始…」-> 通知结果。
+ * 定时触发后执行完整流程的前台服务：
+ * 唤醒屏幕 -> 前置动作步骤 -> 拉起小助手 -> 无障碍点击「开始…」-> 后置动作步骤 -> 通知结果。
  */
 public class RunForegroundService extends Service {
     public static final String ACTION_RUN = "com.m7auto.timer.action.RUN";
@@ -32,6 +32,7 @@ public class RunForegroundService extends Service {
     public static boolean isRunning() { return running; }
 
     private final AtomicBoolean finishedFlag = new AtomicBoolean(false);
+    private final AtomicBoolean runCancel = new AtomicBoolean(false);
     private Handler handler;
     private PowerManager.WakeLock partialLock;
     private PowerManager.WakeLock screenLock;
@@ -41,6 +42,10 @@ public class RunForegroundService extends Service {
     private long runStartElapsed;
     private boolean clickStarted = false;
     private int relaunchCount = 0;
+    private boolean manualRunValue = false;
+    private List<StepRunner.Step> postSteps = new ArrayList<>();
+    private String mainSuccessMessage = "";
+    private Runnable clickTimeoutRunnable;
 
     @Override
     public void onCreate() {
@@ -63,6 +68,7 @@ public class RunForegroundService extends Service {
         }
         running = true;
         finishedFlag.set(false);
+        runCancel.set(false);
         boolean manual = intent.getBooleanExtra(EXTRA_MANUAL, false);
 
         try {
@@ -89,26 +95,55 @@ public class RunForegroundService extends Service {
     private void beginRun(boolean manual) {
         manualRunValue = manual;
         targetPkg = Prefs.getTargetPackage(this);
-        runStartElapsed = SystemClock.elapsedRealtime();
         clickStarted = false;
         relaunchCount = 0;
+
+        List<StepRunner.Step> preSteps = StepRunner.parse(Prefs.getPreSteps(this), false);
+        postSteps = StepRunner.parse(Prefs.getPostSteps(this), true);
 
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
+                // 唤醒锁时长根据「前置等待 + 点击超时 + 后置等待」动态计算（上限 30 分钟）
+                long needMs = StepRunner.estimateWaitMs(preSteps)
+                        + StepRunner.estimateWaitMs(postSteps)
+                        + Prefs.getTimeoutSec(this) * 1000L
+                        + 4 * 60 * 1000L;
+                needMs = Math.min(30 * 60 * 1000L, needMs);
+
                 partialLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "m7auto:run_cpu");
-                partialLock.acquire(3 * 60 * 1000L);
+                partialLock.acquire(needMs);
                 screenLock = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK
                         | PowerManager.ACQUIRE_CAUSES_WAKEUP
                         | PowerManager.ON_AFTER_RELEASE, "m7auto:screen_on");
-                screenLock.acquire(90 * 1000L);
+                screenLock.acquire(Math.min(needMs, 5 * 60 * 1000L));
             }
         } catch (Throwable ignored) {}
 
         showTinyOverlay();
         Notifier.postWakeupFsi(this);
+        LogStore.add(this, (manual ? "手动测试开始" : "定时任务触发") + "，目标包名 " + targetPkg
+                + (preSteps.isEmpty() ? "" : "（含 " + preSteps.size() + " 个前置步骤）"));
 
-        LogStore.add(this, (manual ? "手动测试开始" : "定时任务触发") + "，目标包名 " + targetPkg);
+        if (!preSteps.isEmpty()) {
+            Notifier.updateRunning(this, "正在执行启动前动作步骤…");
+            new Thread(() -> {
+                StepRunner.runSteps(this, preSteps, targetPkg, runCancel,
+                        text -> handler.post(() -> {
+                            if (!finishedFlag.get()) Notifier.updateRunning(this, text);
+                        }));
+                handler.post(() -> {
+                    if (!finishedFlag.get() && !runCancel.get()) startLaunchPhase();
+                });
+            }, "m7-pre-steps").start();
+        } else {
+            startLaunchPhase();
+        }
+    }
+
+    private void startLaunchPhase() {
+        if (finishedFlag.get()) return;
+        runStartElapsed = SystemClock.elapsedRealtime();
         boolean ok = launchTargetDirect(this, targetPkg);
         if (!ok) {
             finishRun(false, "未找到目标应用「" + targetPkg + "」。请先安装三月七小助手，或在界面中检查包名设置。");
@@ -117,13 +152,12 @@ public class RunForegroundService extends Service {
 
         handler.postDelayed(orchestrator, 1000L);
         long hardTimeout = Prefs.getTimeoutSec(this) * 1000L + 40_000L;
-        handler.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (!finishedFlag.get()) {
-                    finishRun(false, "执行超时，已自动结束本次任务并释放资源，请查看日志或稍后重试。");
-                }
+        clickTimeoutRunnable = () -> {
+            if (!finishedFlag.get() && clickStarted) {
+                finishRun(false, "执行超时，已自动结束本次任务并释放资源，请查看日志或稍后重试。");
             }
-        }, hardTimeout);
+        };
+        handler.postDelayed(clickTimeoutRunnable, hardTimeout);
     }
 
     private final Runnable orchestrator = new Runnable() {
@@ -157,7 +191,7 @@ public class RunForegroundService extends Service {
                                 Prefs.getKeywordList(RunForegroundService.this),
                                 Prefs.getTimeoutSec(RunForegroundService.this),
                                 Prefs.isAutoHomeTab(RunForegroundService.this),
-                                !isManualRun(),
+                                !manualRunValue,
                                 clickCallback
                         );
                         if (started) clickStarted = true;
@@ -175,9 +209,6 @@ public class RunForegroundService extends Service {
         }
     };
 
-    private boolean manualRunValue = false;
-    private boolean isManualRun() { return manualRunValue; }
-
     private void tryTrampolineLaunch() {
         try {
             Intent ti = new Intent(this, TrampolineActivity.class);
@@ -189,16 +220,68 @@ public class RunForegroundService extends Service {
 
     private final AutoClickService.ClickCallback clickCallback = new AutoClickService.ClickCallback() {
         @Override public void onProgress(String text) {
-            handler.post(() -> Notifier.updateRunning(RunForegroundService.this, text));
+            handler.post(() -> {
+                if (!finishedFlag.get()) Notifier.updateRunning(RunForegroundService.this, text);
+            });
         }
 
         @Override public void onDone(boolean success, String message) {
-            handler.post(() -> finishRun(success, message));
+            handler.post(() -> onMainClickDone(success, message));
         }
     };
 
+    private void onMainClickDone(boolean success, String message) {
+        if (clickTimeoutRunnable != null) handler.removeCallbacks(clickTimeoutRunnable);
+        handler.removeCallbacks(orchestrator);
+        if (finishedFlag.get()) return;
+        if (!success) {
+            finishRun(false, message);
+            return;
+        }
+        if (message.contains("跳过")) {
+            // 冷却期跳过时不执行后置步骤，避免误关屏/误回桌面
+            finishRun(true, message);
+            return;
+        }
+        mainSuccessMessage = message;
+        Prefs.setLastSuccess(this, System.currentTimeMillis());
+        LogStore.add(this, "成功：" + message);
+
+        if (StepRunner.hasSteps(postSteps) && !runCancel.get()) {
+            Notifier.updateRunning(this, "已触发开始，正在执行后续动作步骤…");
+            long estimatedMs = StepRunner.estimateWaitMs(postSteps);
+            long postBudgetMs = Math.min(15 * 60 * 1000L, estimatedMs + 60_000L);
+            // 后置步骤超时保险（finishRun 内部有原子锁，不会重复结束）
+            handler.postDelayed(() -> finishRun(true, mainSuccessMessage + "（部分后续步骤超时已提前结束）"), postBudgetMs);
+
+            new Thread(() -> {
+                StepRunner.runSteps(this, postSteps, targetPkg, runCancel,
+                        text -> handler.post(() -> {
+                            if (!finishedFlag.get()) Notifier.updateRunning(this, text);
+                        }));
+                handler.post(() -> {
+                    if (finishedFlag.compareAndSet(false, true)) {
+                        // 已执行完全部后置步骤，正常收尾
+                        runCancel.set(true);
+                        LogStore.add(this, "成功：全部后续动作步骤已执行完毕");
+                        Notifier.cancelWakeupFsi(this);
+                        Notifier.postResult(this, true, mainSuccessMessage + "\n后续动作步骤已执行完毕。");
+                        removeTinyOverlay();
+                        releaseLocks();
+                        running = false;
+                        try { stopForeground(true); } catch (Throwable ignored) {}
+                        stopSelf();
+                    }
+                });
+            }, "m7-post-steps").start();
+        } else {
+            finishRun(true, message);
+        }
+    }
+
     private void finishRun(boolean success, String message) {
         if (!finishedFlag.compareAndSet(false, true)) return;
+        runCancel.set(true);
         handler.removeCallbacksAndMessages(null);
         if (success) Prefs.setLastSuccess(this, System.currentTimeMillis());
         LogStore.add(this, (success ? "成功：" : "未完成：") + message);
@@ -248,6 +331,18 @@ public class RunForegroundService extends Service {
         screenLock = null;
     }
 
+    @SuppressWarnings("deprecation")
+    public static void wakeScreenOnce(Context ctx) {
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                        | PowerManager.ACQUIRE_CAUSES_WAKEUP | PowerManager.ON_AFTER_RELEASE, "m7auto:step_wake");
+                wl.acquire(10 * 1000L); // 10 秒后由系统自动释放
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static boolean launchTargetDirect(Context ctx, String pkg) {
         try {
             PackageManager pm = ctx.getPackageManager();
@@ -278,6 +373,7 @@ public class RunForegroundService extends Service {
 
     @Override
     public void onDestroy() {
+        runCancel.set(true);
         running = false;
         removeTinyOverlay();
         releaseLocks();

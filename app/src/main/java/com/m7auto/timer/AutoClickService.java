@@ -547,6 +547,64 @@ public class AutoClickService extends AccessibilityService {
         return best[0];
     }
 
+    /** 供自定义「点击文字 XXX」步骤使用：在当前前台应用窗口中找一次指定文字并点击。 */
+    public boolean clickTextOnce(Context ctx, String label) {
+        String target = compact(label);
+        if (target.isEmpty()) return false;
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        try {
+            AccessibilityNodeInfo active = getRootInActiveWindow();
+            if (active != null) roots.add(active);
+        } catch (Throwable ignored) {}
+        if (roots.isEmpty()) {
+            try {
+                List<AccessibilityWindowInfo> wins = getWindows();
+                if (wins != null) {
+                    for (AccessibilityWindowInfo w : wins) {
+                        if (w != null && w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                            AccessibilityNodeInfo r = w.getRoot();
+                            if (r != null && !getPackageName().equals(String.valueOf(r.getPackageName()))) {
+                                roots.add(r);
+                                break;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        final Candidate[] bestExact = new Candidate[1];
+        final Candidate[] bestContains = new Candidate[1];
+        int[] counter = new int[1];
+        for (AccessibilityNodeInfo r : roots) {
+            walk(r, counter, n -> {
+                if (!safeEnabled(n)) return;
+                String c = compact(nodeText(n));
+                if (c.isEmpty()) return;
+                boolean isExact = c.equals(target);
+                boolean isContains = c.contains(target) && c.length() <= target.length() + 16;
+                if (!isExact && !isContains) return;
+                AccessibilityNodeInfo clickable = findClickable(n, 5);
+                if (clickable == null) return;
+                Rect rect = new Rect();
+                n.getBoundsInScreen(rect);
+                Candidate cand = new Candidate();
+                cand.clickNode = clickable;
+                cand.boundsNode = n;
+                cand.top = rect.top;
+                if (isExact) {
+                    if (bestExact[0] == null || cand.top > bestExact[0].top) bestExact[0] = cand;
+                } else {
+                    if (bestContains[0] == null || cand.top > bestContains[0].top) bestContains[0] = cand;
+                }
+            });
+        }
+        Candidate targetNode = bestExact[0] != null ? bestExact[0] : bestContains[0];
+        if (targetNode == null) return false;
+        if (targetNode.clickNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+        return tapCandidate(targetNode);
+    }
+
     private String summarizeVisible(List<AccessibilityNodeInfo> roots, int maxItems) {
         List<String> items = new ArrayList<>();
         int[] counter = new int[1];

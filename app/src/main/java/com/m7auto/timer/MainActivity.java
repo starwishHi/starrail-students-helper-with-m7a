@@ -5,6 +5,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.app.TimePickerDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -25,9 +27,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.widget.Button;
-import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -35,6 +35,10 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -54,15 +58,20 @@ public class MainActivity extends Activity {
     private static final int COLOR_RED = Color.parseColor("#E53935");
     private static final int COLOR_LINE = Color.parseColor("#F3E5EB");
 
-    private int selHour, selMinute;
+    private static final int REQ_EXPORT_FILE = 4001;
+    private static final int REQ_IMPORT_FILE = 4002;
+
+    private List<Prefs.ScheduleSlot> slotList = new ArrayList<>();
+    private LinearLayout slotsContainer;
     private Switch switchEnabled;
-    private TextView timeValueView;
     private TextView nextRunView;
     private TextView pkgStatusView;
     private EditText editPackage;
     private EditText editKeywords;
     private EditText editTimeout;
     private Switch switchAutoHome;
+    private EditText editPreSteps;
+    private EditText editPostSteps;
     private LinearLayout permContainer;
     private TextView logView;
 
@@ -70,6 +79,7 @@ public class MainActivity extends Activity {
     private final Runnable periodicRefresh = new Runnable() {
         @Override public void run() {
             refreshStatusOnly();
+            if (logView != null) logView.setText(LogStore.get(MainActivity.this));
             refreshHandler.postDelayed(this, 2000L);
         }
     };
@@ -82,8 +92,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Notifier.ensureChannels(this);
-        selHour = Prefs.getHour(this);
-        selMinute = Prefs.getMinute(this);
+        slotList = Prefs.getScheduleSlots(this);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(COLOR_BG);
@@ -104,12 +113,15 @@ public class MainActivity extends Activity {
         buildHeader(root);
         buildTimerCard(root);
         buildTargetCard(root);
+        buildStepsCard(root);
         buildPermissionCard(root);
         buildTestCard(root);
+        buildExportCard(root);
         buildLogCard(root);
         buildHelpEntry(root);
 
         setContentView(scroll);
+        loadInputsFromPrefs();
         refreshAll();
     }
 
@@ -131,6 +143,12 @@ public class MainActivity extends Activity {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
         g.setCornerRadius(dp(radiusDp));
+        return g;
+    }
+
+    private GradientDrawable strokeBg(int fill, int stroke, float radiusDp) {
+        GradientDrawable g = bg(fill, radiusDp);
+        g.setStroke(dp(1.5f), stroke);
         return g;
     }
 
@@ -158,10 +176,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         margin(lp, 0, 6, 0, 10);
         root.addView(c, lp);
-        if (title != null) {
-            TextView t = tv(title, 16, COLOR_TEXT, true);
-            c.addView(t);
-        }
+        if (title != null) c.addView(tv(title, 16, COLOR_TEXT, true));
         if (subtitle != null) {
             TextView s = tv(subtitle, 12.5f, COLOR_SUB, false);
             LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
@@ -176,14 +191,22 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
-        b.setTextSize(14);
+        b.setTextSize(13.5f);
         b.setTextColor(textColor);
         b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         b.setBackground(bg(bgColor, 12));
-        b.setMinHeight(dp(44));
-        b.setMinimumHeight(dp(44));
-        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        b.setMinHeight(dp(42));
+        b.setMinimumHeight(dp(42));
+        b.setPadding(dp(12), dp(8), dp(12), dp(8));
         b.setOnClickListener(l);
+        return b;
+    }
+
+    private Button smallBtn(String label, View.OnClickListener l) {
+        Button b = makeBtn(label, COLOR_PINK_LIGHT, COLOR_PINK_DARK, l);
+        b.setTextSize(12);
+        b.setMinHeight(dp(36));
+        b.setMinimumHeight(dp(36));
         return b;
     }
 
@@ -199,11 +222,36 @@ public class MainActivity extends Activity {
         return e;
     }
 
-    private void buildHeader(LinearLayout root) {
+    private EditText editMulti(String value, String hint, int minLines) {
+        EditText e = edit(value, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        e.setSingleLine(false);
+        e.setGravity(Gravity.TOP | Gravity.START);
+        e.setMinLines(minLines);
+        e.setMinHeight(dp(76));
+        e.setHint(hint);
+        e.setHintTextColor(Color.parseColor("#B5A5B0"));
+        return e;
+    }
+
+    private LinearLayout horizontalRow(LinearLayout parent, int topMarginDp, int bottomMarginDp) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(lp, 0, topMarginDp, 0, bottomMarginDp);
+        parent.addView(row, lp);
+        return row;
+    }
 
+    private void addHalfButton(LinearLayout row, Button b, boolean isFirst) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        margin(lp, isFirst ? 0 : 4, 0, isFirst ? 4 : 0, 0);
+        row.addView(b, lp);
+    }
+
+    private void buildHeader(LinearLayout root) {
+        LinearLayout row = horizontalRow(root, 0, 4);
         TextView badge = tv("✦", 24, Color.WHITE, true);
         badge.setGravity(Gravity.CENTER);
         badge.setBackground(bg(COLOR_PINK, 26));
@@ -216,14 +264,12 @@ public class MainActivity extends Activity {
         margin(tp, 12, 0, 0, 0);
         titleBox.setLayoutParams(tp);
         titleBox.addView(tv("崩铁住校生救星", 22, COLOR_TEXT, true));
-        titleBox.addView(tv("每天定点唤醒小助手 · 自动点击开始按钮", 12.5f, COLOR_SUB, false));
+        titleBox.addView(tv("多时间点 · 动作编排 · 自动唤醒小助手点日常", 12f, COLOR_SUB, false));
         row.addView(titleBox);
-        root.addView(row, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     private void buildTimerCard(LinearLayout root) {
-        LinearLayout c = card(root, "每日定时", null);
+        LinearLayout c = card(root, "每日定时（支持多个时间点）", null);
 
         nextRunView = tv("", 13.5f, COLOR_PINK_DARK, true);
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(
@@ -232,78 +278,166 @@ public class MainActivity extends Activity {
         nextRunView.setLayoutParams(np);
         c.addView(nextRunView);
 
-        LinearLayout switchRow = new LinearLayout(this);
-        switchRow.setGravity(Gravity.CENTER_VERTICAL);
-        switchRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView lbl = tv("启用每日自动执行", 15, COLOR_TEXT, true);
-        switchRow.addView(lbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout switchRow = horizontalRow(c, 0, 8);
+        switchRow.addView(tv("启用定时总开关", 15, COLOR_TEXT, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         switchEnabled = new Switch(this);
         switchEnabled.setChecked(Prefs.isEnabled(this));
         switchEnabled.setOnCheckedChangeListener((buttonView, isChecked) -> {
             saveSettings(isChecked);
+            long next = AlarmScheduler.schedule(this);
             if (isChecked) {
-                long next = AlarmScheduler.schedule(this);
-                toast("已开启定时，下次执行：" + Prefs.formatDateTime(next));
+                toast(next > 0 ? "已开启定时，下次执行：" + Prefs.formatDateTime(next) : "总开关已开启，但下方没有启用的时间点");
             } else {
-                AlarmScheduler.cancel(this);
-                toast("已关闭每日定时");
+                toast("已关闭全部定时");
             }
             refreshStatusOnly();
         });
         switchRow.addView(switchEnabled);
-        c.addView(switchRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout timeRow = new LinearLayout(this);
-        timeRow.setGravity(Gravity.CENTER_VERTICAL);
-        timeRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams trp = new LinearLayout.LayoutParams(
+        c.addView(tv("定时时间点（修改时间点或开关立即生效，最多 10 个）", 12.5f, COLOR_SUB, false));
+        slotsContainer = new LinearLayout(this);
+        slotsContainer.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams scp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        margin(trp, 0, 12, 0, 12);
-        TextView tl = tv("执行时间（每日刷新后建议 04:05～06:00）", 13, COLOR_SUB, false);
-        timeRow.addView(tl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        timeValueView = tv(String.format(Locale.getDefault(), "%02d:%02d", selHour, selMinute), 20, COLOR_PINK_DARK, true);
-        timeValueView.setGravity(Gravity.CENTER);
-        timeValueView.setBackground(bg(COLOR_PINK_LIGHT, 12));
-        timeValueView.setPadding(dp(16), dp(6), dp(16), dp(6));
-        timeValueView.setOnClickListener(v -> {
+        margin(scp, 0, 8, 0, 8);
+        c.addView(slotsContainer, scp);
+
+        Button addBtn = makeBtn("＋ 添加一个时间点（如 12:30 或 21:00）", COLOR_PINK_LIGHT, COLOR_PINK_DARK, v -> {
+            if (slotList.size() >= Prefs.MAX_SLOTS) {
+                toast("最多支持 " + Prefs.MAX_SLOTS + " 个时间点");
+                return;
+            }
             TimePickerDialog dlg = new TimePickerDialog(this, (view, hourOfDay, minute) -> {
-                selHour = hourOfDay;
-                selMinute = minute;
-                timeValueView.setText(String.format(Locale.getDefault(), "%02d:%02d", selHour, selMinute));
-            }, selHour, selMinute, true);
+                if (hasTimeConflict(slotList, -1, hourOfDay, minute)) {
+                    toast("这个时间点已经存在啦，不会重复添加");
+                    return;
+                }
+                slotList.add(new Prefs.ScheduleSlot(hourOfDay, minute, true));
+                sortSlots(slotList);
+                commitSlotsAndApply();
+                rebuildSlotsList();
+                toast("已添加时间点 " + String.format(Locale.getDefault(), "%02d:%02d", hourOfDay, minute));
+            }, 12, 30, true);
             dlg.show();
         });
-        timeRow.addView(timeValueView);
-        c.addView(timeRow, trp);
+        c.addView(addBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        Button saveBtn = makeBtn("保存设置并更新定时", COLOR_PINK, Color.WHITE, v -> {
-            boolean enabled = switchEnabled.isChecked();
-            saveSettings(enabled);
-            if (enabled) {
-                long next = AlarmScheduler.schedule(this);
-                toast("已保存并开启定时，下次执行：" + Prefs.formatDateTime(next));
-            } else {
-                AlarmScheduler.schedule(this);
-                toast("设置已保存（当前定时开关为关闭状态）");
-            }
+        Button saveBtn = makeBtn("保存所有设置（含包名/关键词/步骤）", COLOR_PINK, Color.WHITE, v -> {
+            saveSettings(switchEnabled.isChecked());
+            long next = AlarmScheduler.schedule(this);
+            toast(Prefs.isEnabled(this)
+                    ? "全部设置已保存，下次执行：" + Prefs.formatDateTime(next)
+                    : "全部设置已保存（定时总开关当前关闭）");
             refreshStatusOnly();
         });
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(sp, 0, 10, 0, 0);
         c.addView(saveBtn, sp);
+    }
+
+    private void rebuildSlotsList() {
+        if (slotsContainer == null) return;
+        slotsContainer.removeAllViews();
+        for (int i = 0; i < slotList.size(); i++) {
+            final int index = i;
+            Prefs.ScheduleSlot slot = slotList.get(i);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(bg(Color.parseColor("#FAF4F7"), 12));
+            row.setPadding(dp(10), dp(8), dp(10), dp(8));
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            margin(rp, 0, 0, 0, 6);
+            slotsContainer.addView(row, rp);
+
+            TextView timeBtn = tv(slot.timeText(), 19, COLOR_PINK_DARK, true);
+            timeBtn.setGravity(Gravity.CENTER);
+            timeBtn.setBackground(bg(COLOR_PINK_LIGHT, 10));
+            timeBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
+            timeBtn.setOnClickListener(v -> {
+                TimePickerDialog dlg = new TimePickerDialog(this, (view, hourOfDay, minute) -> {
+                    if (hasTimeConflict(slotList, index, hourOfDay, minute)) {
+                        toast("已经有相同的时间点，请换一个时间");
+                        return;
+                    }
+                    slot.hour = hourOfDay;
+                    slot.minute = minute;
+                    sortSlots(slotList);
+                    commitSlotsAndApply();
+                    rebuildSlotsList();
+                    toast("时间点已更新为 " + String.format(Locale.getDefault(), "%02d:%02d", hourOfDay, minute));
+                }, slot.hour, slot.minute, true);
+                dlg.show();
+            });
+            row.addView(timeBtn);
+
+            TextView perDay = tv("每天", 12, COLOR_SUB, false);
+            LinearLayout.LayoutParams pdp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            margin(pdp, 10, 0, 0, 0);
+            perDay.setLayoutParams(pdp);
+            row.addView(perDay);
+
+            View spacer = new View(this);
+            row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+            Switch sw = new Switch(this);
+            sw.setChecked(slot.enabled);
+            sw.setOnCheckedChangeListener((b, checked) -> {
+                slot.enabled = checked;
+                commitSlotsAndApply();
+                refreshStatusOnly();
+            });
+            row.addView(sw);
+
+            Button del = makeBtn("删除", Color.parseColor("#F2ECEF"), COLOR_SUB, v -> {
+                if (slotList.size() <= 1) {
+                    toast("至少保留一个时间点；不需要定时可直接关掉它右侧的开关或总开关");
+                    return;
+                }
+                slotList.remove(index);
+                commitSlotsAndApply();
+                rebuildSlotsList();
+                toast("已删除该时间点");
+            });
+            del.setTextSize(12);
+            del.setMinHeight(dp(36));
+            del.setMinimumHeight(dp(36));
+            del.setPadding(dp(10), dp(4), dp(10), dp(4));
+            LinearLayout.LayoutParams delp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            margin(delp, 6, 0, 0, 0);
+            row.addView(del, delp);
+        }
+    }
+
+    private boolean hasTimeConflict(List<Prefs.ScheduleSlot> list, int ignoreIndex, int h, int m) {
+        for (int i = 0; i < list.size(); i++) {
+            if (i == ignoreIndex) continue;
+            if (list.get(i).hour == h && list.get(i).minute == m) return true;
+        }
+        return false;
+    }
+
+    private static void sortSlots(List<Prefs.ScheduleSlot> list) {
+        Collections.sort(list, (a, b) -> (a.hour * 60 + a.minute) - (b.hour * 60 + b.minute));
+    }
+
+    private void commitSlotsAndApply() {
+        saveSettings(switchEnabled != null ? switchEnabled.isChecked() : Prefs.isEnabled(this));
+        AlarmScheduler.schedule(this);
     }
 
     private void buildTargetCard(LinearLayout root) {
         LinearLayout c = card(root, "目标应用与按钮", "已默认适配三月七小助手（top.m7a）的「开始日常 / 开始每日实训」按钮，并自动避开「停止」。");
 
         c.addView(tv("目标应用包名", 13, COLOR_SUB, false));
-        LinearLayout pkgRow = new LinearLayout(this);
-        pkgRow.setGravity(Gravity.CENTER_VERTICAL);
-        pkgRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams prp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        margin(prp, 0, 4, 0, 4);
+        LinearLayout pkgRow = horizontalRow(c, 4, 4);
         editPackage = edit(Prefs.getTargetPackage(this), InputType.TYPE_CLASS_TEXT);
         pkgRow.addView(editPackage, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button pickBtn = makeBtn("选择", COLOR_PINK_LIGHT, COLOR_PINK_DARK, v -> showAppPicker());
@@ -311,7 +445,6 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         margin(pbp, 8, 0, 0, 0);
         pkgRow.addView(pickBtn, pbp);
-        c.addView(pkgRow, prp);
 
         pkgStatusView = tv("", 12.5f, COLOR_SUB, false);
         LinearLayout.LayoutParams pslp = new LinearLayout.LayoutParams(
@@ -340,15 +473,80 @@ public class MainActivity extends Activity {
         margin(ep, 0, 4, 0, 10);
         c.addView(editTimeout, ep);
 
-        LinearLayout autoHomeRow = new LinearLayout(this);
-        autoHomeRow.setOrientation(LinearLayout.HORIZONTAL);
-        autoHomeRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView ah = tv("找不到按钮时自动点底部「首页」标签", 13.5f, COLOR_TEXT, false);
-        autoHomeRow.addView(ah, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout autoHomeRow = horizontalRow(c, 0, 0);
+        autoHomeRow.addView(tv("找不到按钮时自动点底部「首页」标签", 13.5f, COLOR_TEXT, false),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         switchAutoHome = new Switch(this);
         switchAutoHome.setChecked(Prefs.isAutoHomeTab(this));
         autoHomeRow.addView(switchAutoHome);
-        c.addView(autoHomeRow);
+    }
+
+    private void buildStepsCard(LinearLayout root) {
+        LinearLayout c = card(root, "动作步骤编排（进阶玩法）",
+                "每行写一条指令（# 开头为注释）。可用指令：亮屏、回桌面、返回、等待 秒数（如「等待 3」）、打开应用 包名（可省略包名）。点击成功后步骤还额外支持：点击文字 内容（自动重试 8 秒）、关屏（锁屏省电）。");
+
+        c.addView(tv("1. 启动前步骤（拉起小助手之前执行，可留空）", 13, COLOR_TEXT, true));
+        editPreSteps = editMulti(Prefs.getPreSteps(this), "留空则直接拉起小助手。例：\n回桌面\n等待 3", 2);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(pp, 0, 4, 0, 6);
+        c.addView(editPreSteps, pp);
+
+        LinearLayout preTpl = horizontalRow(c, 0, 10);
+        addHalfButton(preTpl, smallBtn("示例：先回桌面等3秒", v -> {
+            editPreSteps.setText("回桌面\n等待 3\n");
+            toast("已填入示例模板，点「保存所有设置」生效");
+        }), true);
+        addHalfButton(preTpl, smallBtn("示例：亮屏等2秒再开", v -> {
+            editPreSteps.setText("亮屏\n等待 2\n");
+            toast("已填入示例模板，点「保存所有设置」生效");
+        }), false);
+
+        c.addView(tv("2. 点击成功后步骤（点完「开始」后执行，可留空）", 13, COLOR_TEXT, true));
+        editPostSteps = editMulti(Prefs.getPostSteps(this), "留空则保持小助手在前台。例：\n等待 60\n关屏", 2);
+        LinearLayout.LayoutParams qp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(qp, 0, 4, 0, 6);
+        c.addView(editPostSteps, qp);
+
+        LinearLayout postTpl1 = horizontalRow(c, 0, 6);
+        addHalfButton(postTpl1, smallBtn("模板：60秒后回桌面", v -> {
+            editPostSteps.setText("# 给小助手留出启动虚拟屏的时间，再退回桌面\n等待 60\n回桌面\n");
+            toast("已填入模板，点「保存所有设置」生效");
+        }), true);
+        addHalfButton(postTpl1, smallBtn("模板：60秒后关屏", v -> {
+            editPostSteps.setText("# 给小助手留出启动虚拟屏的时间，再关屏省电（仅后台模式）\n等待 60\n关屏\n");
+            toast("已填入关屏模板（注意：网页版运行模式不能用关屏！）");
+        }), false);
+
+        LinearLayout postTpl2 = horizontalRow(c, 0, 8);
+        addHalfButton(postTpl2, smallBtn("模板：自动点「确认」弹窗", v -> {
+            editPostSteps.setText("# 若开始后弹出确认框，自动点确认（没有则跳过）\n点击文字 确认\n");
+            toast("已填入模板，点「保存所有设置」生效");
+        }), true);
+        addHalfButton(postTpl2, smallBtn("清空后续步骤", v -> {
+            editPostSteps.setText("");
+            toast("后续步骤已清空，点「保存所有设置」生效");
+        }), false);
+
+        TextView warn = tv("⚠ 重要：小助手「后台虚拟屏（Shizuku/Root）」模式可以在后台跑，用回桌面/关屏省电最香；但「网页版」模式要求小助手留在前台且亮屏，关屏或回桌面会暂停网页版任务，网页版请把后续步骤留空！", 11.5f, COLOR_PINK_DARK, false);
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(wp, 0, 2, 0, 4);
+        c.addView(warn, wp);
+    }
+
+    private void buildExportCard(LinearLayout root) {
+        LinearLayout c = card(root, "规则导入 / 导出分享",
+                "把时间点、目标包名、关键词和动作步骤打包成规则，方便发给别人一键套用（不含日志）。导入前会完整校验格式，文件损坏不会覆盖现有设置。");
+
+        LinearLayout r1 = horizontalRow(c, 4, 6);
+        addHalfButton(r1, makeBtn("导出为 JSON 文件", COLOR_PINK_LIGHT, COLOR_PINK_DARK, v -> exportToFile()), true);
+        addHalfButton(r1, makeBtn("从 JSON 文件导入", COLOR_PINK_LIGHT, COLOR_PINK_DARK, v -> importFromFile()), false);
+
+        LinearLayout r2 = horizontalRow(c, 0, 0);
+        addHalfButton(r2, makeBtn("复制规则到剪贴板", Color.parseColor("#F5F0F3"), COLOR_TEXT, v -> copyRulesToClipboard()), true);
+        addHalfButton(r2, makeBtn("从剪贴板导入规则", Color.parseColor("#F5F0F3"), COLOR_TEXT, v -> pasteRulesFromClipboard()), false);
     }
 
     private void buildPermissionCard(LinearLayout root) {
@@ -369,7 +567,7 @@ public class MainActivity extends Activity {
         if (permContainer == null) return;
         permContainer.removeAllViews();
 
-        addPermRow("无障碍自动点击服务", "核心：用于识别并点击「开始」按钮",
+        addPermRow("无障碍自动点击服务", "核心：用于识别点击按钮、执行回桌面/关屏动作",
                 AutoClickService.isServiceEnabled(this), "去开启", v -> {
                     try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
                     catch (Throwable t) { toast("请手动到系统设置搜索「无障碍」"); }
@@ -380,9 +578,8 @@ public class MainActivity extends Activity {
             addPermRow("精确闹钟权限", exactOk ? "已授权准点唤醒" : "未授权时将自动使用系统闹钟模式（状态栏显示闹钟图标）",
                     exactOk, "去授权", v -> {
                         try {
-                            Intent i = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                                    Uri.parse("package:" + getPackageName()));
-                            startActivity(i);
+                            startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                    Uri.parse("package:" + getPackageName())));
                         } catch (Throwable t) {
                             startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                     Uri.parse("package:" + getPackageName())));
@@ -450,9 +647,7 @@ public class MainActivity extends Activity {
     }
 
     private void addPermRow(String title, String sub, boolean ok, String btnLabel, View.OnClickListener click) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout row = horizontalRow(permContainer, 0, 0);
         row.setPadding(0, dp(10), 0, dp(10));
 
         TextView dot = tv("●", 14, ok ? COLOR_GREEN : COLOR_RED, true);
@@ -482,27 +677,22 @@ public class MainActivity extends Activity {
             row.addView(b);
         }
 
-        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        permContainer.addView(row, rp);
-
         View line = new View(this);
         line.setBackgroundColor(COLOR_LINE);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
-        permContainer.addView(line, lp);
+        permContainer.addView(line, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
     }
 
     private void buildTestCard(LinearLayout root) {
-        LinearLayout c = card(root, "立即验证", "测试会马上走一遍「唤醒 -> 打开小助手 -> 找按钮点击」完整流程，不影响已设定的每日定时。");
+        LinearLayout c = card(root, "立即验证", "测试会马上走一遍「前置步骤 -> 打开小助手 -> 找按钮点击 -> 后置步骤」完整流程，不影响已设定的每日定时。");
 
-        Button testBtn = makeBtn("立即测试一次（打开小助手并点击）", COLOR_PINK, Color.WHITE, v -> runTestNow());
+        Button testBtn = makeBtn("立即测试一次（含自定义前后步骤）", COLOR_PINK, Color.WHITE, v -> runTestNow());
         c.addView(testBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         Button manualOpenBtn = makeBtn("仅打开三月七小助手（检查首页按钮文字）", Color.parseColor("#F5F0F3"), COLOR_TEXT,
                 v -> {
-                    saveSettings(false);
+                    saveSettings(switchEnabled.isChecked());
                     String pkg = Prefs.getTargetPackage(this);
                     if (!RunForegroundService.isTargetInstalled(this, pkg)) {
                         toast("未检测到已安装目标应用：" + pkg);
@@ -517,7 +707,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildLogCard(LinearLayout root) {
-        LinearLayout c = card(root, "运行日志", null);
+        LinearLayout c = card(root, "运行日志（含每一步动作记录）", null);
         Button clearBtn = makeBtn("清空日志", Color.parseColor("#F5F0F3"), COLOR_SUB, v -> {
             LogStore.clear(this);
             logView.setText(LogStore.get(this));
@@ -542,10 +732,15 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
-    private GradientDrawable strokeBg(int fill, int stroke, float radiusDp) {
-        GradientDrawable g = bg(fill, radiusDp);
-        g.setStroke(dp(1.5f), stroke);
-        return g;
+    private void loadInputsFromPrefs() {
+        slotList = Prefs.getScheduleSlots(this);
+        editPackage.setText(Prefs.getTargetPackage(this));
+        editKeywords.setText(Prefs.getKeywordsRaw(this));
+        editTimeout.setText(String.valueOf(Prefs.getTimeoutSec(this)));
+        switchAutoHome.setChecked(Prefs.isAutoHomeTab(this));
+        editPreSteps.setText(Prefs.getPreSteps(this));
+        editPostSteps.setText(Prefs.getPostSteps(this));
+        switchEnabled.setChecked(Prefs.isEnabled(this));
     }
 
     private void saveSettings(boolean enableFlag) {
@@ -563,13 +758,14 @@ public class MainActivity extends Activity {
 
         Prefs.sp(this).edit()
                 .putBoolean(Prefs.KEY_ENABLED, enableFlag)
-                .putInt(Prefs.KEY_HOUR, selHour)
-                .putInt(Prefs.KEY_MINUTE, selMinute)
                 .putString(Prefs.KEY_PACKAGE, pkg)
                 .putString(Prefs.KEY_KEYWORDS, kws)
                 .putInt(Prefs.KEY_TIMEOUT, timeout)
                 .putBoolean(Prefs.KEY_AUTO_HOME, switchAutoHome.isChecked())
+                .putString(Prefs.KEY_PRE_STEPS, editPreSteps.getText().toString())
+                .putString(Prefs.KEY_POST_STEPS, editPostSteps.getText().toString())
                 .apply();
+        Prefs.saveScheduleSlots(this, slotList);
     }
 
     private void runTestNow() {
@@ -584,7 +780,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (RunForegroundService.isRunning()) {
-            toast("上一次执行还在进行中，请稍候或看通知栏状态");
+            toast("上一次执行还在进行中（可能在等待后续步骤），请稍候或看通知栏状态");
             return;
         }
         if (!AutoClickService.isServiceEnabled(this)) {
@@ -608,17 +804,18 @@ public class MainActivity extends Activity {
                     .setAction(RunForegroundService.ACTION_RUN)
                     .putExtra(RunForegroundService.EXTRA_MANUAL, true);
             startForegroundService(svc);
-            toast("已开始测试！请观察屏幕，结果稍后会发通知并写入下方日志");
-            refreshHandler.postDelayed(this::refreshAll, 3000L);
+            toast("已开始测试！请观察屏幕与通知，日志会逐步记录每一步动作");
+            refreshHandler.postDelayed(this::refreshStatusOnly, 3000L);
         } catch (Throwable t) {
             toast("启动失败：" + t.getMessage());
         }
     }
 
     private void refreshAll() {
-        if (switchEnabled != null && !switchEnabled.isPressed()) {
+        if (switchEnabled != null && switchEnabled.isChecked() != Prefs.isEnabled(this)) {
             switchEnabled.setChecked(Prefs.isEnabled(this));
         }
+        rebuildSlotsList();
         refreshStatusOnly();
         rebuildPermissions();
         if (logView != null) logView.setText(LogStore.get(this));
@@ -626,14 +823,19 @@ public class MainActivity extends Activity {
 
     private void refreshStatusOnly() {
         if (nextRunView != null) {
+            int activeCount = 0;
+            for (Prefs.ScheduleSlot s : slotList) if (s.enabled) activeCount++;
             if (Prefs.isEnabled(this)) {
                 long next = Prefs.sp(this).getLong(Prefs.KEY_NEXT_TRIGGER, Prefs.computeNextTrigger(this));
                 boolean clockMode = Prefs.sp(this).getBoolean(Prefs.KEY_ALARM_CLOCK_MODE, false);
                 String extra = clockMode ? "（系统闹钟模式）" : "";
-                nextRunView.setText("下次执行：" + Prefs.formatDateTime(next) + " " + extra
-                        + (Prefs.canExactAlarm(this) ? "" : " · 提示：可开启精确闹钟权限"));
+                if (next > 0) {
+                    nextRunView.setText("下次执行：" + Prefs.formatDateTime(next) + "（共 " + activeCount + " 个时间点已启用）" + extra);
+                } else {
+                    nextRunView.setText("总开关已开，但下方没有启用的时间点（请打开时间点右侧开关）");
+                }
             } else {
-                nextRunView.setText("每日定时当前未开启 · 设定时间 " + String.format(Locale.getDefault(), "%02d:%02d", selHour, selMinute));
+                nextRunView.setText("定时总开关当前未开启 · 已配置 " + slotList.size() + " 个时间点");
             }
         }
         if (pkgStatusView != null && editPackage != null) {
@@ -644,8 +846,116 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void exportToFile() {
+        try {
+            saveSettings(switchEnabled.isChecked());
+            AlarmScheduler.schedule(this);
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("application/json");
+            i.putExtra(Intent.EXTRA_TITLE, "崩铁住校生救星规则.json");
+            startActivityForResult(i, REQ_EXPORT_FILE);
+        } catch (Throwable t) {
+            toast("当前系统没有可用的文件管理器，建议改用「复制规则到剪贴板」");
+        }
+    }
+
+    private void importFromFile() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, REQ_IMPORT_FILE);
+        } catch (Throwable t) {
+            toast("无法打开系统文件选择器，建议用「从剪贴板导入规则」");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (requestCode == REQ_EXPORT_FILE) {
+            try (OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                if (os == null) throw new IllegalStateException("无法写入所选位置");
+                os.write(ConfigCodec.toJson(this).getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                toast("规则已导出为 JSON 文件，可以直接发给别人使用");
+            } catch (Throwable t) {
+                toast("导出失败：" + t.getMessage());
+            }
+        } else if (requestCode == REQ_IMPORT_FILE) {
+            try (InputStream is = getContentResolver().openInputStream(uri)) {
+                if (is == null) throw new IllegalStateException("无法读取所选文件");
+                String text = readStreamUtf8(is, 512 * 1024);
+                ConfigCodec.applyJson(this, text);
+                afterImportSuccess();
+            } catch (Throwable t) {
+                new AlertDialog.Builder(this)
+                        .setTitle("导入失败，原设置未被修改")
+                        .setMessage(String.valueOf(t.getMessage()))
+                        .setPositiveButton("知道了", null)
+                        .show();
+            }
+        }
+    }
+
+    private String readStreamUtf8(InputStream is, int maxBytes) throws Exception {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        byte[] tmp = new byte[4096];
+        int n;
+        int total = 0;
+        while ((n = is.read(tmp)) != -1) {
+            total += n;
+            if (total > maxBytes) throw new IllegalArgumentException("文件过大，不像规则配置文件");
+            buf.write(tmp, 0, n);
+        }
+        return new String(buf.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private void afterImportSuccess() {
+        loadInputsFromPrefs();
+        refreshAll();
+        long next = Prefs.computeNextTrigger(this);
+        toast("规则导入成功并已应用！下次执行：" + Prefs.formatDateTime(next));
+    }
+
+    private void copyRulesToClipboard() {
+        try {
+            saveSettings(switchEnabled.isChecked());
+            AlarmScheduler.schedule(this);
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) throw new IllegalStateException("系统剪贴板不可用");
+            cm.setPrimaryClip(ClipData.newPlainText("崩铁住校生救星规则", ConfigCodec.toJson(this)));
+            toast("已复制规则 JSON 到剪贴板！直接粘贴到 QQ/微信发给好友即可");
+        } catch (Throwable t) {
+            toast("复制失败：" + t.getMessage());
+        }
+    }
+
+    private void pasteRulesFromClipboard() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipData clip = cm != null ? cm.getPrimaryClip() : null;
+            if (clip == null || clip.getItemCount() == 0) {
+                toast("剪贴板是空的，请先复制好友发来的规则 JSON 文本");
+                return;
+            }
+            CharSequence text = clip.getItemAt(0).coerceToText(this);
+            ConfigCodec.applyJson(this, text == null ? "" : text.toString());
+            afterImportSuccess();
+        } catch (Throwable t) {
+            new AlertDialog.Builder(this)
+                    .setTitle("剪贴板内容不是有效的规则，原设置未改动")
+                    .setMessage(String.valueOf(t.getMessage()) + "\n\n提示：请让对方在 App 里点「复制规则到剪贴板」后，完整复制整段 { ... } 内容发给你。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+        }
+    }
+
     private void showAppPicker() {
-        final List<String[]> apps = new ArrayList<>(); // [label, pkg]
+        final List<String[]> apps = new ArrayList<>();
         PackageManager pm = getPackageManager();
         Map<String, String> map = new LinkedHashMap<>();
         try {
@@ -660,12 +970,10 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {}
         List<String> keys = new ArrayList<>(map.keySet());
-        Collections.sort(keys, new Comparator<String>() {
-            @Override public int compare(String a, String b) {
-                if (a.equals(Prefs.DEFAULT_PACKAGE)) return -1;
-                if (b.equals(Prefs.DEFAULT_PACKAGE)) return 1;
-                return map.get(a).compareToIgnoreCase(map.get(b));
-            }
+        Collections.sort(keys, (a, b) -> {
+            if (a.equals(Prefs.DEFAULT_PACKAGE)) return -1;
+            if (b.equals(Prefs.DEFAULT_PACKAGE)) return 1;
+            return map.get(a).compareToIgnoreCase(map.get(b));
         });
         for (String p : keys) apps.add(new String[]{map.get(p), p});
         String[] items = new String[apps.size()];
@@ -715,17 +1023,25 @@ public class MainActivity extends Activity {
 
     private void showHelp() {
         String msg =
-                "【使用步骤】\n" +
-                "1. 先手动打开「三月七小助手」，选好运行方式（网页版或 Shizuku/Root 后台模式）并完成授权/登录。\n" +
-                "2. 在小助手首页选好「首页任务」（日常或每日实训等），确认底部大按钮显示「开始日常」或「开始每日实训」。\n" +
-                "3. 回到本 App，把上方权限自检里的红灯项全部开启（无障碍、悬浮窗、电池优化白名单、通知等），再点「保存设置并更新定时」。\n" +
-                "4. 国产机务必点「自启动 / 后台运行设置」允许自启动；小米/红米请到本应用详情 → 权限管理 → 其他权限，把「后台弹出界面」设为允许。\n" +
-                "5. 点击「立即测试一次」验证是否能自动打开并点击。确认无误后保持定时开启即可。\n\n" +
+                "【基础使用步骤】\n" +
+                "1. 先手动打开「三月七小助手」，完成授权/登录，选好「首页任务」，确认底部大按钮显示「开始日常」或「开始每日实训」。\n" +
+                "2. 把「运行所需权限自检」里的红点项开启（无障碍、悬浮窗、电池优化白名单等），国产机还要允许自启动和「后台弹出界面」。\n" +
+                "3. 打开「启用定时总开关」，添加或修改时间点（右侧开关可单独控制每个点），再点「保存所有设置」。\n" +
+                "4. 点「立即测试一次」验证完整流程（含自定义前后步骤）。\n\n" +
+                "【动作步骤指令速查】\n" +
+                "• 亮屏：点亮屏幕\n" +
+                "• 回桌面：按 Home 键返回桌面\n" +
+                "• 返回：按返回键\n" +
+                "• 等待 秒数：如「等待 3」等待 3 秒\n" +
+                "• 打开应用 包名：打开指定包名应用（不写包名默认开小助手）\n" +
+                "• 点击文字 内容：仅后置步骤可用，自动重试 8 秒点击该文字控件\n" +
+                "• 关屏：仅后置步骤可用，锁屏关屏省电（需安卓 9+ 且无障碍已连接）\n\n" +
                 "【重要提醒】\n" +
-                "• 锁屏密码：若手机处于密码锁屏界面，安卓安全机制可能拦截点击。建议定时时段内保持屏幕可滑动解锁（无密码锁屏），或定时前不要锁屏。\n" +
-                "• 安全防误触：程序只点击你配置的关键词（如「开始日常」），绝不点击「停止」。如果小助手已经在运行（按钮显示「停止」），会直接判定为成功并跳过。\n" +
-                "• 运行模式：小助手「后台虚拟屏模式」开始后可在后台跑；「网页版模式」需要小助手保持在前台且亮屏（运行结束后可手动切回）。\n" +
-                "• 本应用不联网、不收集任何信息，所有配置和日志只保存在手机本地。";
+                "• 网页版模式限制：小助手「网页版」运行中切后台或锁屏会暂停！所以网页版请勿用「回桌面 / 关屏」后续步骤，保持留空。关屏省电模板只适合 Shizuku/Root「后台虚拟屏」模式。\n" +
+                "• 锁屏密码：密码锁屏可能挡住点击，建议定时时段无密码滑动解锁。\n" +
+                "• 防误停：主按钮匹配绝不会点「停止」；后置「点击文字」是你自己写的指令，请只写「确认」「确定」这类安全词。\n" +
+                "• 导入规则：支持 JSON 文件和剪贴板两种方式。坏文件会先被拦截，不会覆盖你现有配置。\n" +
+                "• 本应用不联网、不收集任何信息。";
         new AlertDialog.Builder(this)
                 .setTitle("使用说明与排错指南")
                 .setMessage(msg)
