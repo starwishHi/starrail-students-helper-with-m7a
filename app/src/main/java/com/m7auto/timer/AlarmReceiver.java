@@ -10,6 +10,12 @@ public class AlarmReceiver extends BroadcastReceiver {
         String action = intent == null ? "" : String.valueOf(intent.getAction());
         Notifier.ensureChannels(context);
 
+        // 自动 OLED 护屏：到点前自动开启常亮等待（无需用户手动开关，任何机型通用）
+        if (AlarmScheduler.ACTION_PRE_GUARD.equals(action)) {
+            handlePreGuard(context);
+            return;
+        }
+
         if (AlarmScheduler.ACTION_DAILY.equals(action)) {
             // 二次校验：确保今天确实是被选中的星期/工作日（防止改设置后旧闹钟残留触发）。
             boolean todayOk = Prefs.hasAnyDayRuleSelected(context)
@@ -46,6 +52,40 @@ public class AlarmReceiver extends BroadcastReceiver {
         if (Prefs.isEnabled(context)) {
             long next = AlarmScheduler.schedule(context);
             LogStore.add(context, "系统事件(" + shortAction(action) + ")后已重新排定闹钟：" + Prefs.formatDateTime(next));
+        }
+    }
+
+    /** 提前自动进入 OLED 护屏：校验开关/定时/权限后启动前台护屏服务。 */
+    private void handlePreGuard(Context context) {
+        try {
+            if (!Prefs.isAutoOledGuard(context) || !Prefs.isEnabled(context)) return;
+            long next = Prefs.computeNextTrigger(context);
+            long now = System.currentTimeMillis();
+            if (next <= now + 60_000L) {
+                // 快到点了，直接交给正常定时任务；同时确保下一次提前闹钟存在
+                AlarmScheduler.schedule(context);
+                return;
+            }
+            if (Prefs.getOledGuardSuppressNext(context) == next) return;
+            if (StayAwakeService.isRunning()) {
+                AlarmScheduler.schedule(context);
+                return;
+            }
+            if (!android.provider.Settings.canDrawOverlays(context)) {
+                LogStore.add(context, "自动 OLED 护屏未能开启：缺少悬浮窗权限，请打开应用授权");
+                Notifier.postResult(context, false, "自动 OLED 护屏需要悬浮窗权限，点按打开应用后按提示授权");
+                return;
+            }
+            try {
+                StayAwakeService.start(context, "到点前自动开启 OLED 护屏");
+                LogStore.add(context, "已按设置自动开启 OLED 护屏（距离下次执行还剩 "
+                        + StayAwakeService.formatRemain(next - now) + "）");
+            } catch (Throwable t) {
+                LogStore.add(context, "自动开启 OLED 护屏被系统拦截：" + t.getMessage() + "（打开应用时会自动补上）");
+                Notifier.postResult(context, false, "系统拦截了自动开启护屏，请点按打开应用（进入后会自动开启）");
+            }
+        } catch (Throwable t) {
+            LogStore.add(context, "处理自动 OLED 护屏闹钟异常：" + t.getMessage());
         }
     }
 

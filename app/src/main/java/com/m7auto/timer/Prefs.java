@@ -44,6 +44,11 @@ public final class Prefs {
     public static final String STAY_STYLE_BLACK = "black"; // 纯黑屏（最防烧屏，默认）
     public static final String STAY_STYLE_CLOCK = "clock"; // 极暗迷你时钟（慢速漂移 + 呼吸）
 
+    // 自动 OLED 护屏（全机型默认开启）：无需手动打开开关，到点前自动进入常亮等待
+    public static final String KEY_AUTO_OLED_GUARD = "auto_oled_guard_on";
+    public static final String KEY_OLED_GUARD_LEAD_MIN = "oled_guard_lead_min";
+    public static final String KEY_OLED_GUARD_SUPPRESS_NEXT = "oled_guard_suppress_next";
+
     public static class ScheduleSlot {
         public int hour;
         public int minute;
@@ -320,5 +325,33 @@ public final class Prefs {
         String w = weekNames[cal.get(Calendar.DAY_OF_WEEK) - 1];
         return new SimpleDateFormat("MM月dd日", Locale.getDefault()).format(new Date(millis))
                 + " " + w + " " + new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(millis));
+    }
+    // ---------------- 自动 OLED 护屏（全机型默认开启） ----------------
+    public static boolean isAutoOledGuard(Context c) {
+        return sp(c).getBoolean(KEY_AUTO_OLED_GUARD, true);
+    }
+
+    public static void setAutoOledGuard(Context c, boolean v) {
+        sp(c).edit().putBoolean(KEY_AUTO_OLED_GUARD, v).apply();
+    }
+
+    public static int getOledGuardLeadMin(Context c) {
+        int m = sp(c).getInt(KEY_OLED_GUARD_LEAD_MIN, 60);
+        if (m != 30 && m != 60 && m != 90 && m != 120) m = 60;
+        return m;
+    }
+
+    public static void setOledGuardLeadMin(Context c, int m) {
+        if (m != 30 && m != 60 && m != 90 && m != 120) m = 60;
+        sp(c).edit().putInt(KEY_OLED_GUARD_LEAD_MIN, m).apply();
+    }
+
+    /** 用户对某个「下次触发时刻」手动退出了护屏，本周期内不再自动重开；下次触发时间变化后自动失效。 */
+    public static long getOledGuardSuppressNext(Context c) {
+        return sp(c).getLong(KEY_OLED_GUARD_SUPPRESS_NEXT, 0L);
+    }
+
+    public static void setOledGuardSuppressNext(Context c, long nextTrigger) {
+        sp(c).edit().putLong(KEY_OLED_GUARD_SUPPRESS_NEXT, nextTrigger).apply();
     }
 }

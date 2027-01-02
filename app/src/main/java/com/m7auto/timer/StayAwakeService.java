@@ -1,5 +1,6 @@
 package com.m7auto.timer;
 
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.Service;
 import android.content.BroadcastReceiver;
@@ -74,14 +75,21 @@ public class StayAwakeService extends Service {
     private BroadcastReceiver screenReceiver;
     private boolean registeredScreenReceiver = false;
     private boolean ended = false;
+    private String lastStartReason = "开启常亮等待";
 
     // ------------------------------------------------------------------ 静态入口
 
     /** 从界面开启常亮等待（必须在可见 Activity 中调用）。 */
     public static void start(Context c) {
+        start(c, "手动开启常亮等待");
+    }
+
+    /** 开启常亮等待并记录原因（自动 OLED 护屏也会调用）。 */
+    public static void start(Context c, String reason) {
         try {
             Prefs.setStayAwakeOn(c, true);
-            Intent i = new Intent(c, StayAwakeService.class).setAction(ACTION_START);
+            Intent i = new Intent(c, StayAwakeService.class).setAction(ACTION_START)
+                    .putExtra(EXTRA_REASON, reason == null ? "开启常亮等待" : reason);
             if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
             else c.startService(i);
         } catch (Throwable t) {
@@ -94,7 +102,7 @@ public class StayAwakeService extends Service {
     public static void stop(Context c, String reason) {
         StayAwakeService inst = instance;
         if (inst != null) {
-            inst.finish(reason == null ? "已退出常亮等待" : reason);
+            inst.finish(reason == null ? "已退出常亮等待" : reason, true);
             return;
         }
         try {
@@ -153,9 +161,12 @@ public class StayAwakeService extends Service {
 
         if (ACTION_STOP.equals(action)) {
             String reason = intent != null ? intent.getStringExtra(EXTRA_REASON) : null;
-            finish(reason == null || reason.isEmpty() ? "已退出常亮等待" : reason);
+            finish(reason == null || reason.isEmpty() ? "已退出常亮等待" : reason, true);
             return START_NOT_STICKY;
         }
+
+        String startReason = intent != null ? intent.getStringExtra(EXTRA_REASON) : null;
+        if (startReason != null && !startReason.isEmpty()) lastStartReason = startReason;
 
         if (running) {
             // 已在运行：幂等处理（刷新通知与样式即可）
@@ -200,7 +211,7 @@ public class StayAwakeService extends Service {
             acquireLocks();
             registerScreenReceiver();
             Prefs.setStayAwakeOn(this, true);
-            LogStore.add(this, "已开启常亮等待（" + styleDisplayName(this) + "）：屏幕最低亮度常亮，"
+            LogStore.add(this, "已开启常亮等待（" + styleDisplayName(this) + "，" + lastStartReason + "）：全屏最低亮度常亮，"
                     + "到下次定时任务开始执行后自动退出。下次执行：" + Prefs.formatDateTime(nextTriggerAt()));
             updateNotification();
             return START_STICKY; // 被系统回收后可重建恢复等待
@@ -323,7 +334,7 @@ public class StayAwakeService extends Service {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (intent != null && Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
-                    finish("检测到屏幕被按灭（电源键），已自动退出常亮等待");
+                    finish("检测到屏幕被按灭（电源键），已自动退出常亮等待", true);
                 }
             }
         };
@@ -364,6 +375,11 @@ public class StayAwakeService extends Service {
 
     /** 结束常亮等待：移除护屏层、释放锁、恢复亮度、清状态、写日志。幂等，需在主线程调用。 */
     void finish(String reason) {
+        finish(reason, false);
+    }
+
+    /** 结束常亮等待；userExit=true 表示用户主动退出，本周期内不再自动重开（到下次触发时间变化后恢复）。 */
+    void finish(String reason, boolean userExit) {
         if (ended) return;
         ended = true;
         boolean wasRunning = running;
@@ -390,6 +406,12 @@ public class StayAwakeService extends Service {
         overlayLp = null;
         releaseLocks();
         try { Prefs.setStayAwakeOn(this, false); } catch (Throwable ignored) {}
+        if (userExit) {
+            try {
+                long next = nextTriggerAt();
+                if (next > System.currentTimeMillis()) Prefs.setOledGuardSuppressNext(this, next);
+            } catch (Throwable ignored) {}
+        }
         try { Notifier.cancelStayAwake(this); } catch (Throwable ignored) {}
         if (wasRunning) {
             try { LogStore.add(this, "常亮等待已结束：" + reason); } catch (Throwable ignored) {}
@@ -439,6 +461,7 @@ public class StayAwakeService extends Service {
         private boolean ticking = false;
         private long introUntil = 0L;
         private boolean inIntro = false;
+        private long keyguardSince = 0L;
 
         private final Runnable tickRunnable = new Runnable() {
             @Override
@@ -496,6 +519,20 @@ public class StayAwakeService extends Service {
 
         private void step() {
             long now = System.currentTimeMillis();
+            // 自动开启时若手机已经锁屏：护屏层显示在锁屏下层，不能强制锁屏界面长时间常亮（耗电 + 烧屏）
+            try {
+                KeyguardManager km = (KeyguardManager) svc.getSystemService(Context.KEYGUARD_SERVICE);
+                boolean locked = km != null && km.isKeyguardLocked();
+                if (locked) {
+                    if (keyguardSince == 0L) keyguardSince = now;
+                    if (now - keyguardSince > 60_000L) {
+                        svc.finish("屏幕处于锁屏状态超过 1 分钟，护屏层无法显示，已自动结束本次护屏（不影响原定定时任务）");
+                        return;
+                    }
+                } else {
+                    keyguardSince = 0L;
+                }
+            } catch (Throwable ignored) {}
             // 状态栏/导航栏（小白条）被系统或用户临时唤出时，立刻重新隐藏
             if (!barsHidden()) svc.applyImmersive();
             if (inIntro && now >= introUntil) {
@@ -509,7 +546,7 @@ public class StayAwakeService extends Service {
                 touching = false;
                 if (!ending) {
                     ending = true;
-                    svc.finish("长按屏幕约 5 秒，已退出常亮等待");
+                    svc.finish("长按屏幕约 5 秒，已退出常亮等待", true);
                 }
                 return;
             }
@@ -579,7 +616,7 @@ public class StayAwakeService extends Service {
                 touching = false;
                 if (action == MotionEvent.ACTION_UP && dur >= HOLD_EXIT_MS && !ending) {
                     ending = true;
-                    svc.finish("长按屏幕约 5 秒，已退出常亮等待");
+                    svc.finish("长按屏幕约 5 秒，已退出常亮等待", true);
                     return true;
                 }
                 brightUntil = now + TOUCH_BRIGHT_MS;

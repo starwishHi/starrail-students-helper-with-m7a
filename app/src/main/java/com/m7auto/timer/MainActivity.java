@@ -93,6 +93,10 @@ public class MainActivity extends Activity {
     private TextView stayStatusView;
     private Button stayStyleBtn;
     private boolean staySwitchSyncing = false;
+    private Switch switchAutoOledGuard;
+    private Button autoOledLeadBtn;
+    private boolean autoGuardSyncing = false;
+    private boolean autoGuardPromptShown = false;
     private EditText editPreSteps;
     private EditText editPostSteps;
     private LinearLayout permContainer;
@@ -217,6 +221,8 @@ public class MainActivity extends Activity {
         refreshAll();
         refreshHandler.removeCallbacks(periodicRefresh);
         refreshHandler.postDelayed(periodicRefresh, 2000L);
+        // 自动 OLED 护屏：进入提前窗口内则自动开启（无需手动开关），返回本页时自动检查一次
+        refreshHandler.postDelayed(() -> autoOledGuardCheck(true), 500L);
     }
 
     @Override
@@ -566,6 +572,7 @@ public class MainActivity extends Activity {
                     ? "全部设置已保存，下次执行：" + Prefs.formatDateTime(next)
                     : "全部设置已保存（定时总开关当前关闭）");
             refreshStatusOnly();
+            autoOledGuardCheck(true);
         });
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -918,11 +925,33 @@ public class MainActivity extends Activity {
 
     /** 常亮等待（防自动锁屏 · 护屏）：手机久放 1～2 小时会被系统判定无操作自动锁定，此模式用最低亮度常亮撑到定时任务开始。 */
     private void buildStayAwakeCard(LinearLayout root) {
-        LinearLayout c = card(root, "常亮等待（防自动锁屏 · 护屏）",
-                "打开后屏幕以最低亮度保持常亮，一直等到下一次定时任务到点并开始执行后自动退出，解决手机久放 1～2 小时无操作自动锁屏、到点无法解锁的问题。\n进入时先全屏提示「长按屏幕 5 秒即可退出」，随后自动隐藏顶部状态栏与底部导航条（含全面屏小白条）并铺满到挖孔区，避免这些区域常亮烧屏。");
+        LinearLayout c = card(root, "OLED 护屏 · 防自动锁屏（自动开启）",
+                "自动 OLED 护屏默认开启、不挑机型：只要打开定时总开关并设好时间点，到点前会自动进入最低亮度护屏等待，一直撑到任务开始执行后自动退出并执行任务，不需要你手动开关。\n进入时先全屏提示「长按屏幕 5 秒即可退出」，随后自动隐藏顶部状态栏与底部导航条（含全面屏小白条）并铺满到挖孔区。");
+
+        LinearLayout autoRow = horizontalRow(c, 0, 6);
+        TextView autoLabel = tv("自动 OLED 护屏（全机型默认开启 · 到点自动生效）", 14, COLOR_PINK, true);
+        autoRow.addView(autoLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        switchAutoOledGuard = new Switch(this);
+        switchAutoOledGuard.setChecked(Prefs.isAutoOledGuard(this));
+        switchAutoOledGuard.setOnCheckedChangeListener((btn, checked) -> onAutoOledGuardSwitch(checked));
+        autoRow.addView(switchAutoOledGuard);
+
+        autoOledLeadBtn = makeBtn("", COLOR_CARD_ALT, COLOR_TEXT, v -> {
+            int cur = Prefs.getOledGuardLeadMin(this);
+            int nextLead = cur == 30 ? 60 : cur == 60 ? 90 : cur == 90 ? 120 : 30;
+            Prefs.setOledGuardLeadMin(this, nextLead);
+            AlarmScheduler.schedule(this);
+            autoOledGuardCheck(true);
+            updateStayAwakeUi();
+            toast("已设置：定时到点前 " + nextLead + " 分钟自动开启 OLED 护屏");
+        });
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(alp, 0, 2, 0, 8);
+        c.addView(autoOledLeadBtn, alp);
 
         LinearLayout row = horizontalRow(c, 0, 6);
-        TextView label = tv("开启常亮等待（保持常亮，直到下次定时任务开始）", 14, COLOR_TEXT, true);
+        TextView label = tv("立即开启一次常亮等待（手动，可选）", 14, COLOR_TEXT, true);
         row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         switchStayAwake = new Switch(this);
         switchStayAwake.setChecked(Prefs.isStayAwakeOn(this) || StayAwakeService.isRunning());
@@ -967,9 +996,67 @@ public class MainActivity extends Activity {
         updateStayAwakeUi();
     }
 
+    private void onAutoOledGuardSwitch(boolean checked) {
+        if (autoGuardSyncing) return;
+        Prefs.setAutoOledGuard(this, checked);
+        if (checked) {
+            Prefs.setOledGuardSuppressNext(this, 0L);
+            AlarmScheduler.schedule(this);
+            toast("已开启自动 OLED 护屏：到点前 " + Prefs.getOledGuardLeadMin(this) + " 分钟自动进入，无需手动");
+            autoOledGuardCheck(true);
+        } else {
+            AlarmScheduler.schedule(this); // 同时取消已排定的提前护屏闹钟
+            if (StayAwakeService.isRunning()) StayAwakeService.stop(this, "关闭了自动 OLED 护屏");
+            toast("已关闭自动 OLED 护屏，之后不会再自动开启");
+        }
+        updateStayAwakeUi();
+        refreshStatusOnly();
+    }
+
+    /**
+     * 自动 OLED 护屏检查（不依赖任何品牌专属功能，只依赖定时与悬浮窗权限）：
+     * 已进入提前窗口（下次定时前 N 分钟）且未被用户本次手动退出抑制时，自动开启护屏。
+     */
+    private void autoOledGuardCheck(boolean allowPromptPermission) {
+        try {
+            if (!Prefs.isAutoOledGuard(this) || !Prefs.isEnabled(this)) return;
+            if (RunForegroundService.isRunning() || StayAwakeService.isRunning()) return;
+            long now = System.currentTimeMillis();
+            long next = Prefs.computeNextTrigger(this);
+            if (next <= now + 60_000L) return;
+            if (Prefs.getOledGuardSuppressNext(this) == next) return; // 用户本周期主动退出过
+            long leadMs = Prefs.getOledGuardLeadMin(this) * 60_000L;
+            if (now < next - leadMs) return; // 还没到提前窗口，交给提前护屏闹钟
+            if (!Settings.canDrawOverlays(this)) {
+                if (allowPromptPermission && !autoGuardPromptShown) {
+                    autoGuardPromptShown = true;
+                    new AlertDialog.Builder(this)
+                            .setTitle("自动 OLED 护屏需要悬浮窗权限")
+                            .setMessage("要实现「任何机型都不用手动开关、到点前自动进入护屏」，需要授予「悬浮窗 / 显示在其他应用上层」权限。\n\n点「去授权」开启后返回本页，就会自动进入护屏。")
+                            .setPositiveButton("去授权", (d, w) -> {
+                                try {
+                                    startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:" + getPackageName())));
+                                } catch (Throwable t) {
+                                    toast("请到系统设置中授予悬浮窗权限");
+                                }
+                            })
+                            .setNegativeButton("以后再说", null)
+                            .show();
+                }
+                return;
+            }
+            StayAwakeService.start(this, "自动 OLED 护屏（提前窗口内自动开启）");
+            updateStayAwakeUi();
+        } catch (Throwable t) {
+            LogStore.add(this, "自动 OLED 护屏检查异常：" + t.getMessage());
+        }
+    }
+
     private void onStayAwakeSwitch(boolean checked) {
         if (staySwitchSyncing) return;
         if (checked) {
+            Prefs.setOledGuardSuppressNext(this, 0L); // 手动开启：解除本次抑制
             if (RunForegroundService.isRunning()) {
                 syncStayAwakeSwitch(false);
                 toast("定时任务正在执行中，请等本次任务结束后再开启常亮等待");
@@ -1038,6 +1125,33 @@ public class MainActivity extends Activity {
         }
         boolean want = Prefs.isStayAwakeOn(this) || StayAwakeService.isRunning();
         if (switchStayAwake != null && switchStayAwake.isChecked() != want) syncStayAwakeSwitch(want);
+        if (switchAutoOledGuard != null) {
+            boolean auto = Prefs.isAutoOledGuard(this);
+            if (switchAutoOledGuard.isChecked() != auto) {
+                autoGuardSyncing = true;
+                switchAutoOledGuard.setChecked(auto);
+                autoGuardSyncing = false;
+            }
+        }
+        if (autoOledLeadBtn != null) {
+            long nextT = next > 0L ? next : Prefs.computeNextTrigger(this);
+            String pre = nextT > System.currentTimeMillis()
+                    ? "，预计 " + new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
+                        .format(new java.util.Date(nextT - Prefs.getOledGuardLeadMin(this) * 60_000L)) + " 自动开"
+                    : "";
+            autoOledLeadBtn.setText("自动开启时机：提前 " + Prefs.getOledGuardLeadMin(this) + " 分钟自动进入"
+                    + pre + " · 点击切换");
+        }
+        if (!on && autoOledLeadBtn != null && stayStatusView != null) {
+            if (Prefs.isAutoOledGuard(this) && Prefs.isEnabled(this) && next > System.currentTimeMillis()) {
+                long sup = Prefs.getOledGuardSuppressNext(this);
+                stayStatusView.setText(sup == next
+                        ? "本次已手动退出自动护屏 · 下次定时任务起将自动恢复自动护屏"
+                        : "自动 OLED 护屏已开启 · 到点前 " + Prefs.getOledGuardLeadMin(this)
+                            + " 分钟自动进入，无需手动（需已授悬浮窗权限）");
+                stayStatusView.setTextColor(COLOR_GREEN);
+            }
+        }
     }
 
     private void buildAutoScreenOffCard(LinearLayout root) {
@@ -1276,6 +1390,7 @@ public class MainActivity extends Activity {
     private void applyTimerSwitch(boolean isChecked) {
         saveSettings(isChecked);
         long next = AlarmScheduler.schedule(this);
+        if (isChecked) autoOledGuardCheck(true);
         if (isChecked) {
             toast(next > 0 ? "已开启定时，下次执行：" + Prefs.formatDateTime(next) : "总开关已开启，但下方没有启用的时间点");
         } else {
@@ -1938,7 +2053,7 @@ public class MainActivity extends Activity {
                 "3. 打开「启用定时总开关」，添加或修改时间点（右侧开关可单独控制每个点），再点「保存所有设置」。\n\n" +
                 "4. 点「立即测试一次」验证完整流程（含自定义前后步骤）。\n\n" +
                 "【常亮等待（防自动锁屏）】\n" +
-                "手机久放 1～2 小时无操作会自动锁屏（「可信地点免密」也会失效）。在「首页」最下方打开「常亮等待」开关：刚开始会先全屏提示「长按屏幕 5 秒即可退出」约 6 秒，随后自动隐藏顶部状态栏与底部导航条（含全面屏小白条）并铺满到挖孔区域，以最低亮度保持常亮，一直等到下一次定时任务到点开始执行后自动退出并恢复正常亮度。内置「纯黑屏（最防烧屏）」与「极暗迷你时钟」两种护屏样式，随机换位、淡入淡出 + 慢速呼吸，连状态栏和小白条都不会常亮，专为 OLED 防烧屏设计。长按屏幕约 5 秒（底部有进度条）、点通知栏「退出常亮等待」或关闭开关可随时退出；按电源键熄屏会自动退出。\n\n" +
+                "手机久放 1～2 小时无操作会自动锁屏（「可信地点免密」也会失效）。「自动 OLED 护屏」默认开启、全机型通用：只要打开定时总开关，就会在下次定时前按设定提前量（默认 60 分钟，可改 30/60/90/120）自动进入护屏，不需要手动开关；也可在「首页」最下方手动立即开启一次。刚开始会先全屏提示「长按屏幕 5 秒即可退出」约 6 秒，随后自动隐藏顶部状态栏与底部导航条（含全面屏小白条）并铺满到挖孔区域，以最低亮度保持常亮，一直等到下一次定时任务到点开始执行后自动退出并恢复正常亮度。内置「纯黑屏（最防烧屏）」与「极暗迷你时钟」两种护屏样式，随机换位、淡入淡出 + 慢速呼吸，连状态栏和小白条都不会常亮，专为 OLED 防烧屏设计。长按屏幕约 5 秒（底部有进度条）、点通知栏「退出常亮等待」或关闭开关可随时退出，本次退出后当前周期不会再自动重开，下一次定时周期自动恢复；按电源键熄屏会自动退出。自动护屏需要在权限自检里授「悬浮窗权限」，并建议开启自启动、电池无限制，保证后台闹钟能准时唤醒护屏。\n\n" +
                 "【动作步骤指令速查】\n" +
                 "• 亮屏：点亮屏幕\n" +
                 "• 回桌面：按 Home 键返回桌面\n" +
