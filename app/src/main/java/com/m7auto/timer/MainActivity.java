@@ -89,6 +89,10 @@ public class MainActivity extends Activity {
     private EditText editTimeout;
     private Switch switchAutoHome;
     private Switch switchAutoScreenOffDone;
+    private Switch switchStayAwake;
+    private TextView stayStatusView;
+    private Button stayStyleBtn;
+    private boolean staySwitchSyncing = false;
     private EditText editPreSteps;
     private EditText editPostSteps;
     private LinearLayout permContainer;
@@ -176,8 +180,9 @@ public class MainActivity extends Activity {
         buildQuickCards(tabPages[0]);
         buildTargetCard(tabPages[0]);
         buildTestCard(tabPages[0]);
-        // 任务：每日定时 + 完成后自动息屏 + 动作步骤编排
+        // 任务：每日定时 + 常亮等待（防自动锁屏） + 完成后自动息屏 + 动作步骤编排
         buildTimerCard(tabPages[1]);
+        buildStayAwakeCard(tabPages[1]);
         buildAutoScreenOffCard(tabPages[1]);
         buildStepsCard(tabPages[1]);
         // 日志：运行日志 + 规则导入导出
@@ -911,6 +916,127 @@ public class MainActivity extends Activity {
         autoHomeRow.addView(switchAutoHome);
     }
 
+    /** 常亮等待（防自动锁屏 · 护屏）：手机久放 1～2 小时会被系统判定无操作自动锁定，此模式用最低亮度常亮撑到定时任务开始。 */
+    private void buildStayAwakeCard(LinearLayout root) {
+        LinearLayout c = card(root, "常亮等待（防自动锁屏 · 护屏）",
+                "打开后屏幕以最低亮度保持常亮，一直等到下一次定时任务到点并开始执行后自动退出，解决手机久放 1～2 小时无操作自动锁屏、到点无法解锁的问题。");
+
+        LinearLayout row = horizontalRow(c, 0, 6);
+        TextView label = tv("开启常亮等待（保持常亮，直到下次定时任务开始）", 14, COLOR_TEXT, true);
+        row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        switchStayAwake = new Switch(this);
+        switchStayAwake.setChecked(Prefs.isStayAwakeOn(this) || StayAwakeService.isRunning());
+        switchStayAwake.setOnCheckedChangeListener((btn, checked) -> onStayAwakeSwitch(checked));
+        row.addView(switchStayAwake);
+
+        stayStatusView = tv("", 13.5f, COLOR_PINK_DARK, true);
+        LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(stp, 0, 2, 0, 8);
+        stayStatusView.setLayoutParams(stp);
+        c.addView(stayStatusView);
+
+        stayStyleBtn = makeBtn("", COLOR_CARD_ALT, COLOR_TEXT, v -> {
+            String cur = Prefs.getStayAwakeStyle(this);
+            boolean toClock = Prefs.STAY_STYLE_BLACK.equals(cur);
+            Prefs.setStayAwakeStyle(this, toClock ? Prefs.STAY_STYLE_CLOCK : Prefs.STAY_STYLE_BLACK);
+            StayAwakeService.notifyStyleChanged(this);
+            updateStayAwakeUi();
+            toast(toClock ? "已切换：极暗迷你时钟（慢速漂移 + 呼吸，可看时间）" : "已切换：纯黑屏（最防烧屏，推荐）");
+        });
+        LinearLayout.LayoutParams sfp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(sfp, 0, 0, 0, 8);
+        c.addView(stayStyleBtn, sfp);
+
+        TextView explain = tv("【烧屏（OLED 残影）防护】\n"
+                + "· 纯黑屏（默认 · 最防烧屏）：全屏纯黑，OLED 黑色像素不发光；每个周期只在随机位置极暗地淡入淡出显示约 8 秒倒计时提示，其余时间全黑。\n"
+                + "· 极暗迷你时钟：极暗小字显示当前时间和倒计时，每 55～80 秒整体换到另一个格子，叠加小幅漂移和亮度「呼吸」，同一处像素不会长时间常亮。\n"
+                + "· 亮度只作用在护屏层（窗口级最低亮度），不改动你的系统亮度设置；轻点屏幕可临时提亮 15 秒查看信息，随后自动回落。\n"
+                + "【怎么退出】长按屏幕任意处约 2.5 秒（底部有进度条）/ 点通知栏「退出常亮等待」/ 关闭本开关；按电源键熄屏会自动退出。\n"
+                + "【衔接】到点开始执行任务时自动退出常亮等待并恢复正常亮度，交给定时任务与「任务完成后自动息屏」接管；关闭定时总开关或重启手机后常亮等待自动结束。\n"
+                + "【提醒】常亮等待期间桌面会被全屏护屏层遮住（防误触），建议边充电使用；最长连续开启不建议超过一整晚（8～12 小时）。", 12, COLOR_SUB, false);
+        LinearLayout.LayoutParams exp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        margin(exp, 0, 0, 0, 2);
+        c.addView(explain, exp);
+
+        updateStayAwakeUi();
+    }
+
+    private void onStayAwakeSwitch(boolean checked) {
+        if (staySwitchSyncing) return;
+        if (checked) {
+            if (RunForegroundService.isRunning()) {
+                syncStayAwakeSwitch(false);
+                toast("定时任务正在执行中，请等本次任务结束后再开启常亮等待");
+                return;
+            }
+            if (!Prefs.isEnabled(this) || Prefs.computeNextTrigger(this) <= 0L) {
+                syncStayAwakeSwitch(false);
+                toast("请先在「每日定时」打开定时总开关并启用至少一个时间点，常亮等待才知道要等到什么时候");
+                return;
+            }
+            if (!Settings.canDrawOverlays(this)) {
+                syncStayAwakeSwitch(false);
+                new AlertDialog.Builder(this)
+                        .setTitle("需要悬浮窗权限")
+                        .setMessage("常亮等待需要「悬浮窗 / 显示在其他应用上层」权限来铺一层全屏护屏层（最低亮度 + 防烧屏覆盖）。\n\n请在权限自检里点「悬浮窗权限 → 去授权」，授权后回来再开启。")
+                        .setPositiveButton("去授权", (d, w) -> {
+                            try {
+                                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:" + getPackageName())));
+                            } catch (Throwable t) {
+                                toast("请到系统设置中授予悬浮窗权限");
+                            }
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+                return;
+            }
+            StayAwakeService.start(this);
+            toast("常亮等待已开启：屏幕将以最低亮度保持常亮，直到下次定时任务开始；长按屏幕约 2.5 秒可随时退出");
+        } else {
+            StayAwakeService.stop(this, "用户在设置中关闭常亮等待");
+            toast("已关闭常亮等待");
+        }
+        updateStayAwakeUi();
+        refreshHandler.postDelayed(this::refreshStatusOnly, 600L);
+    }
+
+    private void syncStayAwakeSwitch(boolean on) {
+        if (switchStayAwake == null) return;
+        staySwitchSyncing = true;
+        switchStayAwake.setChecked(on);
+        staySwitchSyncing = false;
+    }
+
+    private void updateStayAwakeUi() {
+        if (stayStatusView == null) return;
+        boolean on = Prefs.isStayAwakeOn(this) || StayAwakeService.isRunning();
+        boolean clock = Prefs.STAY_STYLE_CLOCK.equals(Prefs.getStayAwakeStyle(this));
+        long next = Prefs.sp(this).getLong(Prefs.KEY_NEXT_TRIGGER, 0L);
+        if (next <= 0L && Prefs.isEnabled(this)) next = Prefs.computeNextTrigger(this);
+        if (on) {
+            String tail = next > 0L
+                    ? "下次 " + Prefs.formatDateTime(next) + "（还剩 " + StayAwakeService.formatRemain(next - System.currentTimeMillis()) + "）"
+                    : "当前没有下一次定时";
+            stayStatusView.setText("● 常亮等待中 · " + tail + " · 样式：" + (clock ? "极暗迷你时钟" : "纯黑屏"));
+            stayStatusView.setTextColor(COLOR_PINK_DARK);
+        } else {
+            stayStatusView.setText(next > 0L
+                    ? "未开启常亮等待 · 下次定时：" + Prefs.formatDateTime(next) + "（提前开启可防久放自动锁屏）"
+                    : "未开启常亮等待（请先在「每日定时」打开总开关并启用时间点）");
+            stayStatusView.setTextColor(COLOR_SUB);
+        }
+        if (stayStyleBtn != null) {
+            stayStyleBtn.setText("屏幕样式：" + (clock ? "极暗迷你时钟（慢速漂移 + 呼吸）" : "纯黑屏（最防烧屏 · 推荐）")
+                    + "  ·  点击切换");
+        }
+        boolean want = Prefs.isStayAwakeOn(this) || StayAwakeService.isRunning();
+        if (switchStayAwake != null && switchStayAwake.isChecked() != want) syncStayAwakeSwitch(want);
+    }
+
     private void buildAutoScreenOffCard(LinearLayout root) {
         LinearLayout c = card(root, "任务完成后自动息屏（独立功能）",
                 "独立于下方的「动作步骤编排（进阶玩法）」，无需在步骤里写指令。勾选立即生效。");
@@ -1150,6 +1276,8 @@ public class MainActivity extends Activity {
         if (isChecked) {
             toast(next > 0 ? "已开启定时，下次执行：" + Prefs.formatDateTime(next) : "总开关已开启，但下方没有启用的时间点");
         } else {
+            // 定时都关了，常亮等待已无意义，顺手结束，避免屏幕一直亮着耗电
+            StayAwakeService.terminateIfRunning(this, "定时总开关已关闭，常亮等待自动结束");
             toast("已关闭全部定时");
         }
         refreshStatusOnly();
@@ -1366,6 +1494,7 @@ public class MainActivity extends Activity {
         bypassMandatoryCheck = true;
         switchEnabled.setChecked(Prefs.isEnabled(this));
         bypassMandatoryCheck = false;
+        updateStayAwakeUi();
     }
 
     private void saveSettings(boolean enableFlag) {
@@ -1504,6 +1633,7 @@ public class MainActivity extends Activity {
             pkgStatusView.setText(installed ? "✓ 已检测到三月七小助手（top.m7a）" : "⚠ 未检测到三月七小助手，将自动打开官网安装");
             pkgStatusView.setTextColor(installed ? COLOR_GREEN : COLOR_RED);
         }
+        updateStayAwakeUi();
     }
 
     private void exportToFile() {
@@ -1804,6 +1934,8 @@ public class MainActivity extends Activity {
                 "2. 把「运行所需权限自检」里的红点项开启（无障碍、悬浮窗、电池优化白名单等），国产机还要允许自启动和「后台弹出界面」。\n\n" +
                 "3. 打开「启用定时总开关」，添加或修改时间点（右侧开关可单独控制每个点），再点「保存所有设置」。\n\n" +
                 "4. 点「立即测试一次」验证完整流程（含自定义前后步骤）。\n\n" +
+                "【常亮等待（防自动锁屏）】\n" +
+                "手机久放 1～2 小时无操作会自动锁屏（「可信地点免密」也会失效）。在「任务」页打开「常亮等待」开关：屏幕以最低亮度保持常亮，一直等到下一次定时任务到点开始执行后自动退出并恢复正常亮度。内置「纯黑屏（最防烧屏）」与「极暗迷你时钟」两种护屏样式，随机换位、淡入淡出 + 慢速呼吸，专为 OLED 防烧屏设计。长按屏幕约 2.5 秒、点通知栏「退出常亮等待」或关闭开关可随时退出；按电源键熄屏会自动退出。\n\n" +
                 "【动作步骤指令速查】\n" +
                 "• 亮屏：点亮屏幕\n" +
                 "• 回桌面：按 Home 键返回桌面\n" +

@@ -24,6 +24,8 @@ public class AlarmReceiver extends BroadcastReceiver {
                 return;
             }
             try {
+                // 定时到点：常亮等待使命完成，先结束等待模式（恢复系统亮度、撤掉护屏层），再走正常任务流程
+                StayAwakeService.terminateIfRunning(context, "定时任务到点，常亮等待自动结束");
                 Intent svc = new Intent(context, RunForegroundService.class)
                         .setAction(RunForegroundService.ACTION_RUN);
                 context.startForegroundService(svc);
@@ -37,6 +39,10 @@ public class AlarmReceiver extends BroadcastReceiver {
         }
 
         // 开机、修改时间/时区、应用更新后重新排定闹钟。
+        // 重启/应用更新后进程已不在，常亮等待状态作废，清掉残留标记（避免界面误显示为开启）。
+        if (action.contains("BOOT_COMPLETED") || action.contains("MY_PACKAGE_REPLACED")) {
+            Prefs.setStayAwakeOn(context, false);
+        }
         if (Prefs.isEnabled(context)) {
             long next = AlarmScheduler.schedule(context);
             LogStore.add(context, "系统事件(" + shortAction(action) + ")后已重新排定闹钟：" + Prefs.formatDateTime(next));

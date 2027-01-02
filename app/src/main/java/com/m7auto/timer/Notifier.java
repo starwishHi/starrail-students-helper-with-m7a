@@ -12,10 +12,12 @@ public final class Notifier {
     public static final String CH_RUNNING = "ch_running";
     public static final String CH_RESULT = "ch_result";
     public static final String CH_WAKEUP = "ch_wakeup";
+    public static final String CH_STAY = "ch_stay";
 
     public static final int ID_RUNNING = 1001;
     public static final int ID_RESULT = 1002;
     public static final int ID_WAKEUP = 1003;
+    public static final int ID_STAY = 1004;
 
     private Notifier() {}
 
@@ -28,9 +30,13 @@ public final class Notifier {
         result.setDescription("每日自动点击成功或失败的通知");
         NotificationChannel wakeup = new NotificationChannel(CH_WAKEUP, "唤醒启动通知", NotificationManager.IMPORTANCE_HIGH);
         wakeup.enableVibration(true);
+        NotificationChannel stay = new NotificationChannel(CH_STAY, "常亮等待", NotificationManager.IMPORTANCE_LOW);
+        stay.setDescription("常亮等待模式运行时的状态通知，可在此一键退出常亮等待");
+        stay.setShowBadge(false);
         nm.createNotificationChannel(running);
         nm.createNotificationChannel(result);
         nm.createNotificationChannel(wakeup);
+        nm.createNotificationChannel(stay);
     }
 
     private static PendingIntent mainPi(Context c) {
@@ -100,5 +106,38 @@ public final class Notifier {
     public static void cancelWakeupFsi(Context c) {
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(ID_WAKEUP);
+    }
+
+    /** 常亮等待前台通知：带「退出常亮等待」快捷操作。 */
+    @SuppressWarnings("deprecation")
+    public static Notification buildStayAwake(Context c, String text) {
+        ensureChannels(c);
+        Intent stop = new Intent(c, StayAwakeService.class)
+                .setAction(StayAwakeService.ACTION_STOP)
+                .putExtra(StayAwakeService.EXTRA_REASON, "从通知栏退出常亮等待");
+        PendingIntent stopPi = PendingIntent.getService(c, 31, stop,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        String sub = "屏幕以最低亮度保持常亮，等到下次定时任务开始执行后自动退出；长按屏幕约 2.5 秒也可退出。";
+        return new Notification.Builder(c, CH_STAY)
+                .setSmallIcon(R.drawable.ic_stat_clock)
+                .setContentTitle("崩铁住校生救星 · 常亮等待中")
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text + "\n" + sub))
+                .setContentIntent(mainPi(c))
+                .setOngoing(true)
+                .setColor(Color.parseColor("#7CC4FA"))
+                .addAction(new Notification.Action.Builder(
+                        android.R.drawable.ic_menu_close_clear_cancel, "退出常亮等待", stopPi).build())
+                .build();
+    }
+
+    public static void updateStayAwake(Context c, String text) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) nm.notify(ID_STAY, buildStayAwake(c, text));
+    }
+
+    public static void cancelStayAwake(Context c) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) nm.cancel(ID_STAY);
     }
 }

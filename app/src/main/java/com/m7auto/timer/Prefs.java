@@ -38,6 +38,12 @@ public final class Prefs {
     public static final String KEY_ONLINE_HOLIDAYS = "online_holidays";     // 联网拉取的最新节假日/调休数据
     public static final String KEY_HOLIDAY_LAST_UPDATE = "holiday_last_update_ms"; // 上次联网成功更新时间戳
 
+    // 常亮等待（防自动锁屏 · 护屏）：手动开启后最低亮度常亮，直到下次定时任务开始执行后自动退出
+    public static final String KEY_STAY_AWAKE_ON = "stay_awake_on";
+    public static final String KEY_STAY_AWAKE_STYLE = "stay_awake_style";
+    public static final String STAY_STYLE_BLACK = "black"; // 纯黑屏（最防烧屏，默认）
+    public static final String STAY_STYLE_CLOCK = "clock"; // 极暗迷你时钟（慢速漂移 + 呼吸）
+
     public static class ScheduleSlot {
         public int hour;
         public int minute;
@@ -120,6 +126,24 @@ public final class Prefs {
 
     public static boolean isAutoScreenOffOnDone(Context c) {
         return sp(c).getBoolean(KEY_AUTO_SCREEN_OFF_DONE, false);
+    }
+
+    public static boolean isStayAwakeOn(Context c) {
+        return sp(c).getBoolean(KEY_STAY_AWAKE_ON, false);
+    }
+
+    public static void setStayAwakeOn(Context c, boolean v) {
+        sp(c).edit().putBoolean(KEY_STAY_AWAKE_ON, v).apply();
+    }
+
+    public static String getStayAwakeStyle(Context c) {
+        String s = sp(c).getString(KEY_STAY_AWAKE_STYLE, STAY_STYLE_BLACK);
+        return STAY_STYLE_CLOCK.equals(s) ? STAY_STYLE_CLOCK : STAY_STYLE_BLACK;
+    }
+
+    public static void setStayAwakeStyle(Context c, String style) {
+        sp(c).edit().putString(KEY_STAY_AWAKE_STYLE,
+                STAY_STYLE_CLOCK.equals(style) ? STAY_STYLE_CLOCK : STAY_STYLE_BLACK).apply();
     }
 
     public static void setAutoScreenOffOnDone(Context c, boolean v) {

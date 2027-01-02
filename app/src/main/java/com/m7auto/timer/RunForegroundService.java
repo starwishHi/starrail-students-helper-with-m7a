@@ -102,6 +102,9 @@ public class RunForegroundService extends Service {
         clickStarted = false;
         relaunchCount = 0;
 
+        // 任务开始执行：常亮等待已完成使命，先撤掉护屏层并恢复亮度，再走唤醒/解锁/拉起流程
+        try { StayAwakeService.terminateIfRunning(this, "任务开始执行，常亮等待自动结束"); } catch (Throwable ignored) {}
+
         List<StepRunner.Step> preSteps = StepRunner.parse(Prefs.getPreSteps(this), false);
         postSteps = StepRunner.parse(Prefs.getPostSteps(this), true);
 
