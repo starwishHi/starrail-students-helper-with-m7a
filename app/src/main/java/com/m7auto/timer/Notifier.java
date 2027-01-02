@@ -117,7 +117,7 @@ public final class Notifier {
                 .putExtra(StayAwakeService.EXTRA_REASON, "从通知栏退出常亮等待");
         PendingIntent stopPi = PendingIntent.getService(c, 31, stop,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        String sub = "屏幕以最低亮度保持常亮，等到下次定时任务开始执行后自动退出；长按屏幕约 2.5 秒也可退出。";
+        String sub = "全屏隐藏状态栏与导航条，屏幕以最低亮度保持常亮，等到下次定时任务开始执行后自动退出；长按屏幕约 5 秒也可退出。";
         return new Notification.Builder(c, CH_STAY)
                 .setSmallIcon(R.drawable.ic_stat_clock)
                 .setContentTitle("崩铁住校生救星 · 常亮等待中")

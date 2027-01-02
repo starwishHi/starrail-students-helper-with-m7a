@@ -20,8 +20,11 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 
 import java.text.SimpleDateFormat;
@@ -31,11 +34,13 @@ import java.util.Locale;
 /**
  * 常亮等待（防自动锁屏 · 护屏）：
  *  - 手动开启后，用全屏悬浮层（FLAG_KEEP_SCREEN_ON）+ 屏幕 WakeLock 让手机在等待下一次定时任务期间不熄屏、不自动锁定；
+ *  - 真正全屏：进入时隐藏顶部状态栏与底部导航栏（含全面屏小白条 / 手势条），并延展到刘海挖孔区域，
+ *    避免状态栏图标与小白条长期常亮造成 OLED 烧屏；开始时先全屏提示「长按屏幕 5 秒即可退出」，随后才进入极暗护屏模式；
  *  - 屏幕亮度固定为最低档（窗口级 screenBrightness，不改系统亮度设置），轻点屏幕可临时提亮 15 秒查看信息；
  *  - 烧屏（OLED 残影）防护：
  *      纯黑屏样式（默认）：全屏纯黑，OLED 黑像素不发光；每分钟只在随机位置极暗地显示约 8 秒倒计时提示，其余时间全黑；
  *      极暗迷你时钟样式：极暗小字显示时间与倒计时，每 55～80 秒换一个格子并慢速「呼吸」淡入淡出 + 位置漂移；
- *  - 退出方式：长按屏幕约 2.5 秒 / 通知栏「退出常亮等待」/ 设置里关闭开关；按电源键熄屏会自动退出；
+ *  - 退出方式：长按屏幕约 5 秒（底部有进度条）/ 通知栏「退出常亮等待」/ 设置里关闭开关；按电源键熄屏会自动退出；
  *  - 下一次定时任务开始执行（RunForegroundService 启动）时自动退出并恢复亮度，交给任务流程与「任务完成后自动息屏」接管。
  */
 public class StayAwakeService extends Service {
@@ -49,6 +54,10 @@ public class StayAwakeService extends Service {
     public static final float BRIGHT_CLOCK = 0.016f;
     /** 轻点/按住屏幕时的临时查看亮度（15 秒后自动回落） */
     public static final float BRIGHT_TOUCH = 0.045f;
+    /** 刚进入时的全屏提示亮度（仅几秒，提示长按退出方式；按住时略提高） */
+    public static final float BRIGHT_INTRO = 0.10f;
+    /** 全屏提示阶段按住屏幕时的亮度 */
+    public static final float BRIGHT_INTRO_TOUCH = 0.13f;
 
     private static volatile StayAwakeService instance;
     private static volatile boolean running = false;
@@ -187,7 +196,7 @@ public class StayAwakeService extends Service {
         }
 
         try {
-            showOverlay();
+            showOverlay(!resumedBySystem);
             acquireLocks();
             registerScreenReceiver();
             Prefs.setStayAwakeOn(this, true);
@@ -229,10 +238,12 @@ public class StayAwakeService extends Service {
 
     // ------------------------------------------------------------------ 悬浮层 / 锁
 
-    private void showOverlay() {
+    private void showOverlay(boolean showIntro) {
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         if (windowManager == null) throw new IllegalStateException("WindowManager 不可用");
-        overlayView = new AwakeView(this);
+        overlayView = new AwakeView(this, showIntro);
+        // 注意：不加 FLAG_NOT_FOCUSABLE —— 护屏层需要成为焦点窗口才能请求隐藏状态栏/导航栏（沉浸全屏），
+        // 按键由 AwakeView 自己吞掉（音量键仍交给系统）。
         overlayLp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -240,15 +251,48 @@ public class StayAwakeService extends Service {
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                        | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                        | WindowManager.LayoutParams.FLAG_FULLSCREEN
+                        | WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
                 PixelFormat.OPAQUE);
         overlayLp.gravity = Gravity.TOP | Gravity.START;
         overlayLp.x = 0;
         overlayLp.y = 0;
-        overlayLp.screenBrightness = BRIGHT_DIM;
+        overlayLp.screenBrightness = showIntro ? BRIGHT_INTRO : BRIGHT_DIM;
         overlayLp.setTitle("m7auto-stay-awake");
+        // 延展到刘海/挖孔区域，铺满整块屏幕
+        if (Build.VERSION.SDK_INT >= 30) {
+            overlayLp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            try { overlayLp.setFitInsetsTypes(0); } catch (Throwable ignored) {}
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            overlayLp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
         windowManager.addView(overlayView, overlayLp);
         overlayView.start();
+        applyImmersive();
+        overlayView.postDelayed(this::applyImmersive, 120L);
+    }
+
+    /** 隐藏状态栏 + 导航栏（含底部小白条/手势条），实现真正的沉浸全屏。 */
+    @SuppressWarnings("deprecation")
+    void applyImmersive() {
+        if (overlayView == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController c = overlayView.getWindowInsetsController();
+                if (c != null) {
+                    c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                }
+            } else {
+                overlayView.setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            }
+        } catch (Throwable ignored) {}
     }
 
     @SuppressWarnings("deprecation")
@@ -358,10 +402,13 @@ public class StayAwakeService extends Service {
 
     /**
      * 全屏护屏层：自己绘制，不依赖任何资源。
-     * 纯黑背景 + 极暗文字；周期性随机换位 + 淡入淡出；长按 2.5 秒退出，轻点提亮查看 15 秒。
+     * 全屏沉浸（隐藏状态栏/导航栏）纯黑背景 + 极暗文字；进入先全屏提示「长按 5 秒退出」；
+     * 周期性随机换位 + 淡入淡出；长按 5 秒退出，轻点提亮查看 15 秒。
      */
     static class AwakeView extends View {
-        private static final long HOLD_EXIT_MS = 2500L;
+        private static final long HOLD_EXIT_MS = 5000L;
+        private static final long INTRO_MS = 6000L;
+        private static final long INTRO_FADE_MS = 500L;
         private static final long BLACK_SHOW_MS = 8000L;
         private static final long TOUCH_BRIGHT_MS = 15000L;
         private static final long PERIOD_MIN_MS = 55000L;
@@ -390,6 +437,8 @@ public class StayAwakeService extends Service {
         private float jitterX = 0f;
         private float jitterY = 0f;
         private boolean ticking = false;
+        private long introUntil = 0L;
+        private boolean inIntro = false;
 
         private final Runnable tickRunnable = new Runnable() {
             @Override
@@ -401,10 +450,21 @@ public class StayAwakeService extends Service {
             }
         };
 
-        AwakeView(StayAwakeService svc) {
+        AwakeView(StayAwakeService svc, boolean showIntro) {
             super(svc);
             this.svc = svc;
             setBackgroundColor(Color.BLACK);
+            // 成为焦点视图以接收按键（返回键等被吞掉，避免误操作下层应用）
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+            setOnKeyListener((v, keyCode, event) -> {
+                if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return false;
+                return true;
+            });
+            if (showIntro) {
+                introUntil = System.currentTimeMillis() + INTRO_MS;
+                inIntro = true;
+            }
             Typeface tf = Typeface.create("sans-serif-light", Typeface.NORMAL);
             mainPaint.setTypeface(tf);
             mainPaint.setTextAlign(Paint.Align.CENTER);
@@ -418,6 +478,7 @@ public class StayAwakeService extends Service {
         void start() {
             if (ticking) return;
             ticking = true;
+            requestFocus();
             ticker.post(tickRunnable);
         }
 
@@ -435,6 +496,12 @@ public class StayAwakeService extends Service {
 
         private void step() {
             long now = System.currentTimeMillis();
+            // 状态栏/导航栏（小白条）被系统或用户临时唤出时，立刻重新隐藏
+            if (!barsHidden()) svc.applyImmersive();
+            if (inIntro && now >= introUntil) {
+                inIntro = false;
+                newPeriod(now);
+            }
             if (periodEnd == 0L || now >= periodEnd) {
                 newPeriod(now);
             }
@@ -442,17 +509,37 @@ public class StayAwakeService extends Service {
                 touching = false;
                 if (!ending) {
                     ending = true;
-                    svc.finish("长按屏幕约 2.5 秒，已退出常亮等待");
+                    svc.finish("长按屏幕约 5 秒，已退出常亮等待");
                 }
                 return;
             }
-            boolean bright = touching || now < brightUntil;
-            float target = bright ? BRIGHT_TOUCH : (clockStyle ? BRIGHT_CLOCK : BRIGHT_DIM);
+            float target;
+            if (inIntro) {
+                target = touching ? BRIGHT_INTRO_TOUCH : BRIGHT_INTRO;
+            } else {
+                boolean bright = touching || now < brightUntil;
+                target = bright ? BRIGHT_TOUCH : (clockStyle ? BRIGHT_CLOCK : BRIGHT_DIM);
+            }
             svc.applyBrightness(target);
             if (now - lastNotifAt >= 30000L) {
                 lastNotifAt = now;
                 svc.updateNotification();
             }
+        }
+
+        /** 状态栏或导航栏是否仍可见（可见就需要重新隐藏）。 */
+        @SuppressWarnings("deprecation")
+        private boolean barsHidden() {
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsets wi = getRootWindowInsets();
+                if (wi == null) return true;
+                return !wi.isVisible(WindowInsets.Type.statusBars())
+                        && !wi.isVisible(WindowInsets.Type.navigationBars());
+            }
+            int v = getSystemUiVisibility();
+            boolean full = (v & SYSTEM_UI_FLAG_FULLSCREEN) != 0;
+            boolean noNav = (v & SYSTEM_UI_FLAG_HIDE_NAVIGATION) != 0;
+            return full && noNav;
         }
 
         /** 每个周期换一个格子（2 列 × 4 行，共 8 个位置，绝不与上次相同）再叠加小随机漂移。 */
@@ -492,7 +579,7 @@ public class StayAwakeService extends Service {
                 touching = false;
                 if (action == MotionEvent.ACTION_UP && dur >= HOLD_EXIT_MS && !ending) {
                     ending = true;
-                    svc.finish("长按屏幕约 2.5 秒，已退出常亮等待");
+                    svc.finish("长按屏幕约 5 秒，已退出常亮等待");
                     return true;
                 }
                 brightUntil = now + TOUCH_BRIGHT_MS;
@@ -514,6 +601,13 @@ public class StayAwakeService extends Service {
             canvas.drawColor(Color.BLACK);
             if (W <= 0 || H <= 0) return;
             long now = System.currentTimeMillis();
+
+            // ① 刚进入时的全屏提示：先明确告知「长按屏幕 5 秒即可退出」，几秒后才进入极暗护屏模式
+            if (now < introUntil) {
+                drawIntro(canvas, W, H, now);
+                if (touching) drawHoldBar(canvas, W, H, now);
+                return;
+            }
 
             boolean clock = clockStyle;
             boolean periodShow = clock || now < showUntil;
@@ -561,30 +655,59 @@ public class StayAwakeService extends Service {
                     subPaint.setTextSize(W * 0.022f);
                     subPaint.setColor(withAlpha(0xFFA79FB8, 0.80f));
                     float hintY = Math.min(H * 0.93f, cy + (clock ? W * 0.085f * 0.78f : 0f) + H * 0.055f);
-                    canvas.drawText(clock ? "轻点查看 · 长按约 2.5 秒退出常亮等待" : "长按约 2.5 秒退出常亮等待", cx, hintY, subPaint);
+                    canvas.drawText(clock ? "轻点查看 · 长按约 5 秒退出常亮等待" : "长按约 5 秒退出常亮等待", cx, hintY, subPaint);
                 }
             }
 
             // 长按退出进度条（按住屏幕时显示）
-            if (touching) {
-                float p = clamp01((now - downAt) / (float) HOLD_EXIT_MS);
-                float bw = W * 0.44f;
-                float bh = Math.max(8f, H * 0.008f);
-                float left = (W - bw) / 2f;
-                float top = H * 0.88f;
-                RectF bg = new RectF(left, top, left + bw, top + bh);
-                canvas.drawRoundRect(bg, bh / 2f, bh / 2f, barBgPaint);
-                if (p > 0.01f) {
-                    RectF fg = new RectF(left, top, left + bw * p, top + bh);
-                    canvas.drawRoundRect(fg, bh / 2f, bh / 2f, barPaint);
-                }
-                subPaint.setTextSize(W * 0.022f);
-                subPaint.setColor(withAlpha(0xFFC9C2D6, 0.95f));
-                float leftSec = Math.max(0f, (HOLD_EXIT_MS - (now - downAt)) / 1000f);
-                String tip = String.format(Locale.getDefault(),
-                        "继续按住 %.1f 秒退出常亮等待（松开取消）", leftSec);
-                canvas.drawText(tip, W / 2f, top - H * 0.022f, subPaint);
+            if (touching) drawHoldBar(canvas, W, H, now);
+        }
+
+        /** 进入时的全屏提示画面：黑底 + 高对比文字，仅显示几秒（短时间显示，不会造成烧屏）。 */
+        private void drawIntro(Canvas canvas, int W, int H, long now) {
+            long leftMs = Math.max(0L, introUntil - now);
+            float fadeIn = clamp01((INTRO_MS - leftMs) / 320f);
+            float fadeOut = clamp01(leftMs / (float) INTRO_FADE_MS);
+            float fade = Math.max(0.2f, Math.min(fadeIn, fadeOut));
+
+            mainPaint.setTextSize(W * 0.046f);
+            mainPaint.setColor(withAlpha(0xFFF3EDF5, 0.94f * fade));
+            canvas.drawText("常亮等待已开启", W / 2f, H * 0.33f, mainPaint);
+
+            mainPaint.setTextSize(W * 0.064f);
+            mainPaint.setColor(withAlpha(0xFFF48FB1, 0.97f * fade));
+            canvas.drawText("长按屏幕 5 秒即可退出", W / 2f, H * 0.445f, mainPaint);
+
+            subPaint.setTextSize(W * 0.027f);
+            subPaint.setColor(withAlpha(0xFFCFC8DB, 0.88f * fade));
+            canvas.drawText("屏幕将隐藏状态栏与导航条，以最低亮度保持常亮", W / 2f, H * 0.555f, subPaint);
+            canvas.drawText("直到下一次定时任务开始执行后自动退出", W / 2f, H * 0.605f, subPaint);
+
+            subPaint.setTextSize(W * 0.024f);
+            subPaint.setColor(withAlpha(0xFFA79FB8, 0.82f * fade));
+            long sec = (leftMs + 999L) / 1000L;
+            canvas.drawText(sec + " 秒后进入护屏模式 · 轻点屏幕可临时提亮查看", W / 2f, H * 0.79f, subPaint);
+        }
+
+        /** 长按退出进度条 + 剩余秒数提示（按住屏幕时显示）。 */
+        private void drawHoldBar(Canvas canvas, int W, int H, long now) {
+            float p = clamp01((now - downAt) / (float) HOLD_EXIT_MS);
+            float bw = W * 0.44f;
+            float bh = Math.max(8f, H * 0.008f);
+            float left = (W - bw) / 2f;
+            float top = H * 0.88f;
+            RectF bg = new RectF(left, top, left + bw, top + bh);
+            canvas.drawRoundRect(bg, bh / 2f, bh / 2f, barBgPaint);
+            if (p > 0.01f) {
+                RectF fg = new RectF(left, top, left + bw * p, top + bh);
+                canvas.drawRoundRect(fg, bh / 2f, bh / 2f, barPaint);
             }
+            subPaint.setTextSize(W * 0.022f);
+            subPaint.setColor(withAlpha(0xFFC9C2D6, 0.95f));
+            float leftSec = Math.max(0f, (HOLD_EXIT_MS - (now - downAt)) / 1000f);
+            String tip = String.format(Locale.getDefault(),
+                    "继续按住 %.1f 秒退出常亮等待（松开取消）", leftSec);
+            canvas.drawText(tip, W / 2f, top - H * 0.022f, subPaint);
         }
 
         private static float clamp01(float v) {
