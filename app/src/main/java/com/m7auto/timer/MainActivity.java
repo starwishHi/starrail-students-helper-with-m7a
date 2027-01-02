@@ -174,15 +174,15 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
-        // 首页：声明 + 可展开重要提醒 + 头部 + 快捷双卡 + 目标应用 + 立即验证
+        // 首页：声明 + 可展开重要提醒 + 头部 + 快捷双卡 + 目标应用 + 立即验证 + 常亮等待（防自动锁屏）
         buildTopCards(tabPages[0]);
         buildHeader(tabPages[0]);
         buildQuickCards(tabPages[0]);
         buildTargetCard(tabPages[0]);
         buildTestCard(tabPages[0]);
-        // 任务：每日定时 + 常亮等待（防自动锁屏） + 完成后自动息屏 + 动作步骤编排
+        buildStayAwakeCard(tabPages[0]);
+        // 任务：每日定时 + 完成后自动息屏 + 动作步骤编排
         buildTimerCard(tabPages[1]);
-        buildStayAwakeCard(tabPages[1]);
         buildAutoScreenOffCard(tabPages[1]);
         buildStepsCard(tabPages[1]);
         // 日志：运行日志 + 规则导入导出
@@ -974,7 +974,7 @@ public class MainActivity extends Activity {
             }
             if (!Prefs.isEnabled(this) || Prefs.computeNextTrigger(this) <= 0L) {
                 syncStayAwakeSwitch(false);
-                toast("请先在「每日定时」打开定时总开关并启用至少一个时间点，常亮等待才知道要等到什么时候");
+                toast("请先在「任务」页的「每日定时」打开定时总开关并启用至少一个时间点，常亮等待才知道要等到什么时候");
                 return;
             }
             if (!Settings.canDrawOverlays(this)) {
@@ -1935,7 +1935,7 @@ public class MainActivity extends Activity {
                 "3. 打开「启用定时总开关」，添加或修改时间点（右侧开关可单独控制每个点），再点「保存所有设置」。\n\n" +
                 "4. 点「立即测试一次」验证完整流程（含自定义前后步骤）。\n\n" +
                 "【常亮等待（防自动锁屏）】\n" +
-                "手机久放 1～2 小时无操作会自动锁屏（「可信地点免密」也会失效）。在「任务」页打开「常亮等待」开关：屏幕以最低亮度保持常亮，一直等到下一次定时任务到点开始执行后自动退出并恢复正常亮度。内置「纯黑屏（最防烧屏）」与「极暗迷你时钟」两种护屏样式，随机换位、淡入淡出 + 慢速呼吸，专为 OLED 防烧屏设计。长按屏幕约 2.5 秒、点通知栏「退出常亮等待」或关闭开关可随时退出；按电源键熄屏会自动退出。\n\n" +
+                "手机久放 1～2 小时无操作会自动锁屏（「可信地点免密」也会失效）。在「首页」最下方打开「常亮等待」开关：屏幕以最低亮度保持常亮，一直等到下一次定时任务到点开始执行后自动退出并恢复正常亮度。内置「纯黑屏（最防烧屏）」与「极暗迷你时钟」两种护屏样式，随机换位、淡入淡出 + 慢速呼吸，专为 OLED 防烧屏设计。长按屏幕约 2.5 秒、点通知栏「退出常亮等待」或关闭开关可随时退出；按电源键熄屏会自动退出。\n\n" +
                 "【动作步骤指令速查】\n" +
                 "• 亮屏：点亮屏幕\n" +
                 "• 回桌面：按 Home 键返回桌面\n" +
